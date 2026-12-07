@@ -1,0 +1,6 @@
+{"type":"text_delta","text":"Looking at the task."}
+{"type":"tool_call_start","toolCallId":"t1","name":"write","args":{"file_path":"answer.txt"}}
+{"type":"tool_call_end","toolCallId":"t1","result":"ok","isError":false}
+{"type":"turn_end","turn":1,"stopReason":"tool_use","usage":{"inputTokens":1000,"outputTokens":200}}
+{"type":"turn_end","turn":2,"stopReason":"end_turn","usage":{"inputTokens":1200,"outputTokens":300}}
+{"type":"agent_done","totalTurns":2,"totalUsage":{"inputTokens":2200,"outputTokens":500,"cacheRead":100000,"cacheWrite":4000}}
