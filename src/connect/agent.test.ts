@@ -231,3 +231,29 @@ test("removeWorkdir refuses paths outside its base", () => {
   expect(removeWorkdir(base, join(base, "x"))).toBe(true);
   expect(existsSync(join(base, "x"))).toBe(false);
 });
+
+test("a check that could not start is flagged, not passed, with the first stderr line as note", async () => {
+  const dir = tempDir();
+  const err = join(dir, "stderr.txt");
+  writeFileSync(err, "spawn nope ENOENT\nmore detail\n");
+  const agent = scripted((i) => writeFileSync(join(i.workdir, "answer.txt"), "ok"));
+  const r = await runTask(agent, input(makeTask()), {
+    runSlot: async () => slot({ exitCode: null, timedOut: false, signal: null, stderrPath: err }),
+  });
+  expect(r.checkStarted).toBe(false);
+  expect(r.passed).toBe(false);
+  expect(r.note).toBe('the check "check" could not start: spawn nope ENOENT');
+});
+
+test("a check killed by a signal still counts as started", async () => {
+  const r = await runTask(
+    scripted(() => {}),
+    input(makeTask()),
+    {
+      runSlot: async () => slot({ exitCode: null, signal: "SIGKILL" }),
+    },
+  );
+  expect(r.checkStarted).toBe(true);
+  expect(r.passed).toBe(false);
+  expect(r.note).toBeUndefined();
+});

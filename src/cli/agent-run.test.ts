@@ -26,11 +26,13 @@ const slotRunner = async (opts: RunSlotOptions): Promise<SlotResult> => {
   mkdirSync(dir, { recursive: true });
   const file = join(opts.cwd ?? ".", "answer.txt");
   const ok = existsSync(file) && readFileSync(file, "utf8") === "ok";
+  // "no-such-check" mimics a program that is not on PATH: runSlot's never-started shape.
+  const missing = opts.cmd[0] === "no-such-check";
   writeFileSync(join(dir, "stdout.txt"), "");
-  writeFileSync(join(dir, "stderr.txt"), "");
+  writeFileSync(join(dir, "stderr.txt"), missing ? "spawn no-such-check ENOENT\n" : "");
   return {
     wallMs: 1,
-    exitCode: ok ? 0 : 1,
+    exitCode: missing ? null : ok ? 0 : 1,
     timedOut: false,
     signal: null,
     peakMemoryBytes: null,
@@ -203,6 +205,7 @@ const result = (over: Partial<TaskResult>): TaskResult => ({
   agentExit: 0,
   agentTimedOut: false,
   checkTimedOut: false,
+  checkStarted: true,
   ...over,
 });
 
@@ -239,4 +242,19 @@ test("tally maths: median time, partial and unknown usage, error exits", () => {
   expect(formatDuration(12_340)).toBe("12.3 s");
   expect(formatCost(1.2)).toBe("$1.20");
   expect(formatCost(0.0045)).toBe("$0.0045");
+});
+
+test("a check that cannot start stops the run with no tally", async () => {
+  const s = setup([fakeAgent], {
+    tasks: [{ id: "t1", prompt: "Write ok.", files: "task", check: { command: "no-such-check" } }],
+  });
+  const { report } = await run(s);
+  expect(report.ok).toBe(false);
+  expect(report.record.verdict).toEqual({
+    category: "failed",
+    text: 'No tally: the check for task t1 could not start (the check "no-such-check" could not start: spawn no-such-check ENOENT).',
+  });
+  expect(readHistory(s.dir)[0]).toMatchObject({
+    tally: [{ runs: 0 }, { runs: 0 }],
+  });
 });

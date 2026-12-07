@@ -190,6 +190,11 @@ export async function driveAgentRun(
         const text = `No tally: ${candidate.name} could not start on task ${task.id}${why}.`;
         return { ok: false, record: record("failed", text, outcomes) };
       }
+      if (!result.checkStarted) {
+        const why = result.note ? ` (${result.note})` : "";
+        const text = `No tally: the check for task ${task.id} could not start${why}.`;
+        return { ok: false, record: record("failed", text, outcomes) };
+      }
       outcomes.push({ candidate: candidate.name, task: task.id, result });
       const extra = result.agentTimedOut
         ? ", agent timed out"

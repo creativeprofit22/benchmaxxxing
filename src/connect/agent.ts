@@ -83,6 +83,8 @@ export type TaskResult = {
   agentExit: number | null;
   agentTimedOut: boolean;
   checkTimedOut: boolean;
+  // false only when the check was run but could not start (missing program, spawn error).
+  checkStarted: boolean;
   note?: string;
 };
 
@@ -177,18 +179,26 @@ export async function runTask(
     agentTimedOut: agent.timedOut,
     ...(agent.note !== undefined ? { note: agent.note } : {}),
   };
-  if (!agent.started) return { ...base, passed: false, checkTimedOut: false };
+  if (!agent.started) return { ...base, passed: false, checkTimedOut: false, checkStarted: true };
   const check = await deps.runSlot({
     cmd: task.check,
     cwd: workdir,
     timeoutMs: input.timeoutMs,
     slot: `${input.slot}/check`,
   });
-  return {
+  // No exit code, no timeout and no signal: the check never started.
+  const checkStarted = !(check.exitCode === null && !check.timedOut && check.signal === null);
+  const result: TaskResult = {
     ...base,
     passed: check.exitCode === 0 && !check.timedOut,
     checkTimedOut: check.timedOut,
+    checkStarted,
   };
+  if (!checkStarted) {
+    const err = existsSync(check.stderrPath) ? readFileSync(check.stderrPath, "utf8").trim() : "";
+    result.note = `the check "${task.check.join(" ")}" could not start${err ? `: ${err.split(/\r?\n/)[0]}` : ""}`;
+  }
+  return result;
 }
 
 export const AGENT_TEMP_FOLDER = "benchmaxxxing-agent";
