@@ -1,0 +1,89 @@
+import { expect, test } from "bun:test";
+import { classifyChange } from "../core/verdict.ts";
+import { checkNoise, compareAfterAA } from "./aa.ts";
+import type { LoadSource } from "./load.ts";
+import type { Slot } from "./schedule.ts";
+
+const idle: LoadSource = { snapshot: () => ({ busyMs: 0, totalMs: 0 }) };
+const base = {
+  baseline: "base",
+  items: ["a", "b", "c"],
+  repeats: 6,
+  seed: 3,
+  load: idle,
+  sleep: async () => {},
+};
+
+const timing = (wallMs: number) => ({
+  result: { wallMs, exitCode: 0, timedOut: false, signal: null },
+});
+
+// Same baseline on both sides: timings depend on item and repeat, never on the A/B label.
+const stable = async (slot: Slot) =>
+  timing(100 + slot.item.charCodeAt(0) + ((slot.repeat * 7) % 5));
+
+// B is half as fast again: the "same" program clearly doesn't match itself.
+const noisy = async (slot: Slot) =>
+  timing((slot.candidate === "B" ? 150 : 100) + ((slot.repeat * 7) % 5));
+
+test("a stable baseline passes and gives a noise value", async () => {
+  const seen: string[] = [];
+  const out = await checkNoise({
+    ...base,
+    runOne: async (slot, baseline) => {
+      seen.push(baseline);
+      return stable(slot);
+    },
+  });
+  expect(out.ok).toBe(true);
+  if (out.ok) {
+    expect(out.noise).toBeGreaterThanOrEqual(0);
+    expect(out.noise).toBeLessThan(0.1);
+  }
+  expect(new Set(seen)).toEqual(new Set(["base"]));
+});
+
+test("A and B that clearly differ end with machine too noisy and never compare", async () => {
+  let compared = false;
+  const out = await compareAfterAA({
+    ...base,
+    runOne: noisy,
+    compare: async () => {
+      compared = true;
+      return "result";
+    },
+  });
+  expect(out.ok).toBe(false);
+  if (!out.ok) {
+    expect(out.verdict).toStartWith("machine too noisy: ");
+    expect(out.verdict).toContain("Close heavy programs");
+  }
+  expect(compared).toBe(false);
+});
+
+test("no successful runs is also too noisy", async () => {
+  const out = await checkNoise({
+    ...base,
+    runOne: async () => ({
+      result: { wallMs: 5, exitCode: 1, timedOut: false, signal: null },
+    }),
+  });
+  expect(out).toEqual({
+    ok: false,
+    verdict: "machine too noisy: A/A run produced no interval. Close heavy programs and try again.",
+  });
+});
+
+test("on a pass, compare receives the measured noise", async () => {
+  const got: number[] = [];
+  const out = await compareAfterAA({
+    ...base,
+    runOne: stable,
+    compare: async (noise) => {
+      got.push(noise);
+      return classifyChange({ lower: 1, upper: 1, scale: "ratio" }, { noise });
+    },
+  });
+  expect(got).toHaveLength(1);
+  expect(out).toEqual({ ok: true, noise: got[0]!, result: "within-noise" });
+});
