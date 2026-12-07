@@ -20,7 +20,7 @@ describe("selectTests", () => {
     ]) {
       expect(selectTests([f])).toMatchObject({
         all: true,
-        layers: ["core", "run", "connect", "cli"],
+        layers: ["contract", "core", "run", "connect", "cli"],
         real: true,
       });
     }
@@ -29,6 +29,14 @@ describe("selectTests", () => {
   test("core adds every dependent layer but no real tests", () => {
     expect(selectTests(["src/core/a.ts"])).toMatchObject({
       layers: ["core", "run", "connect", "cli"],
+      real: false,
+    });
+  });
+
+  test("contract adds run, connect and cli but not core", () => {
+    expect(selectTests(["src/contract/a.ts"])).toMatchObject({
+      all: false,
+      layers: ["contract", "run", "connect", "cli"],
       real: false,
     });
   });

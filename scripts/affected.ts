@@ -17,6 +17,7 @@ import {
 
 // Layers that import a layer and so must re-test when it changes.
 export const DEPENDENTS: Record<Layer, readonly Layer[]> = {
+  contract: ["run", "connect", "cli"],
   core: ["run", "connect", "cli"],
   run: ["connect", "cli"],
   connect: ["cli"],

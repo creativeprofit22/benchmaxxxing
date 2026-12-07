@@ -1,4 +1,4 @@
-// Fails when a src/ layer imports a higher layer, or core/contract touch disk, network or processes.
+// Fails when a src/ layer imports a higher layer, core imports contract, or core/contract touch disk, network or processes.
 import { posix } from "node:path";
 
 export const LAYER_RANK: Record<string, number> = {
@@ -179,6 +179,8 @@ export function checkFile(path: string, source: string): Violation[] {
           line,
           rule: `contract may import nothing outside itself, but imports ${targetLayer}`,
         });
+      } else if (layer === "core" && targetLayer === "contract") {
+        out.push({ file, line, rule: "core may not import contract" });
       } else if (LAYER_RANK[targetLayer]! > rank) {
         out.push({ file, line, rule: `${layer} may not import higher layer ${targetLayer}` });
       }

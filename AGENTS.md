@@ -11,6 +11,7 @@ A lean benchmarking and self-improvement CLI, written in TypeScript and run by B
 
 ## Layers (src/)
 
+- `contract`: shared types, fakes, versioned files, registry. Imports nothing, no I/O; run, connect and cli may use it, core may not.
 - `core`: pure maths and verdicts. No fs, network or child processes.
 - `run`: scheduling, timing, running processes. May use core.
 - `connect`: connectors to commands, agents and registries. May use core and run.

@@ -10,7 +10,7 @@ export type Group = "fast" | "real";
 export const FAST: Settings = { timeoutMs: 30_000, concurrency: 2 };
 export const REAL: Settings = { timeoutMs: 120_000, concurrency: 1 };
 
-export const LAYERS = ["core", "run", "connect", "cli"] as const;
+export const LAYERS = ["contract", "core", "run", "connect", "cli"] as const;
 export type Layer = (typeof LAYERS)[number];
 
 export const JUNIT_FILE = ".gg/junit.xml";

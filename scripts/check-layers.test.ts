@@ -29,10 +29,15 @@ describe("layer order", () => {
       ]);
     }
   });
-  test("every layer may import contract", () => {
-    for (const layer of ["core", "run", "connect", "cli"]) {
+  test("run, connect and cli may import contract", () => {
+    for (const layer of ["run", "connect", "cli"]) {
       expect(rules(`src/${layer}/a.ts`, 'import type { T } from "../contract/t.ts";')).toEqual([]);
     }
+  });
+  test("core may not import contract", () => {
+    expect(rules("src/core/a.ts", 'import type { T } from "../contract/t.ts";')).toEqual([
+      "core may not import contract",
+    ]);
   });
   test("contract may import only itself", () => {
     expect(rules("src/contract/a.ts", 'import type { T } from "./t.ts";')).toEqual([]);
