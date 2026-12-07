@@ -71,7 +71,27 @@ describe("noiseFromAA", () => {
   test("passes when the interval contains no difference", () => {
     const aa = noiseFromAA({ lower: 0.98, upper: 1.03 });
     expect(aa.passed).toBe(true);
+    expect(aa.noise).toBeCloseTo(Math.max(0.03, 1 / 0.98 - 1), 12);
     expect(aa.noise).toBeCloseTo(0.03, 12);
+  });
+
+  test("an A/A interval fed back in is within noise", () => {
+    // 0.95 is the case where plain 1 / lower − 1 rounds the low band a hair above lower.
+    const ci = { lower: 0.95, upper: 1.02 };
+    const aa = noiseFromAA(ci);
+    expect(aa.noise).toBeCloseTo(1 / 0.95 - 1, 12);
+    expect(classifyChange(ci, { noise: aa.noise })).toBe("within-noise");
+    for (let lo = 0.5; lo <= 1; lo += 0.01) {
+      for (let hi = 1; hi <= 1.5; hi += 0.01) {
+        const grid = { lower: lo, upper: hi };
+        expect(classifyChange(grid, { noise: noiseFromAA(grid).noise })).toBe("within-noise");
+      }
+    }
+  });
+
+  test("a ratio interval at or below zero gives no noise", () => {
+    expect(noiseFromAA({ lower: 0, upper: 1.1 }).noise).toBeUndefined();
+    expect(noiseFromAA({ lower: -0.5, upper: 1.1 }).noise).toBeUndefined();
   });
 
   test("fails when the interval excludes no difference", () => {
@@ -93,6 +113,8 @@ describe("noiseFromAA", () => {
       { lower: Number.NaN, upper: 1 },
       { lower: 1.1, upper: 0.9 },
       { lower: 0.9, upper: 1.1, error: "boom" },
+      { lower: -1, upper: 3 },
+      { lower: 0, upper: 1.2 },
       pairedBootstrap({ a: [1] }, { b: [1] }, { resamples: 10 }),
     ]) {
       const aa = noiseFromAA(ci);

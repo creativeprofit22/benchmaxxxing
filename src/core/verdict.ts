@@ -20,6 +20,22 @@ const isNumber = (x: unknown): x is number => typeof x === "number" && Number.is
 const validScale = (scale: unknown): boolean =>
   scale === undefined || scale === "ratio" || scale === "difference";
 
+// Nudge past float rounding so the A/A interval fed back into classifyChange stays inside its band.
+function coverUp(upper: number): number {
+  let up = upper - 1;
+  for (let i = 0; i < 4 && 1 + up < upper; i++) up = nudge(up);
+  return up;
+}
+
+function coverDown(lower: number): number {
+  let down = 1 / lower - 1;
+  for (let i = 0; i < 4 && 1 / (1 + down) > lower; i++) down = nudge(down);
+  return down;
+}
+
+// Smallest step that still moves 1 + x.
+const nudge = (x: number): number => 1 + x + (1 + x) * Number.EPSILON - 1;
+
 // A/A (same-vs-same) check: passes when the interval contains "no difference"; the noise is its reach either way.
 export function noiseFromAA(ci: OrientedCi | undefined): {
   passed: boolean;
@@ -31,9 +47,12 @@ export function noiseFromAA(ci: OrientedCi | undefined): {
     if (!ci || ci.error !== undefined || !validScale(ci.scale)) return none;
     const { lower, upper } = ci;
     if (!isNumber(lower) || !isNumber(upper) || lower > upper) return none;
-    const neutral = ci.scale === "difference" ? 0 : 1;
+    const ratio = ci.scale !== "difference";
+    if (ratio && lower <= 0) return none;
+    const neutral = ratio ? 1 : 0;
     const passed = lower <= neutral && upper >= neutral;
-    const noise = Math.max(upper - neutral, neutral - lower);
+    // Ratio downside in multiplicative units, matching classifyChange's 1 / (1 + noise) low band.
+    const noise = ratio ? Math.max(coverUp(upper), coverDown(lower)) : Math.max(upper, -lower);
     return {
       passed,
       noise,
