@@ -3,6 +3,8 @@
 import { busyBetween, osLoadSource, type LoadSource } from "./load.ts";
 import type { Slot } from "./schedule.ts";
 
+// cpuMs: CPU time of the child's whole process tree when a caller can measure it (runSlot can't);
+// the only place own CPU time is read from, so it never lives on the result itself.
 export type SlotRun<R> = { result: R; cpuMs?: number | undefined };
 
 export type KeptResult<R> = { slot: Slot; result: R; attempt: number };

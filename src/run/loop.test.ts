@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import type { SlotResult } from "./command.ts";
 import type { CpuTicks, LoadSource } from "./load.ts";
 import { runSlots } from "./loop.ts";
 import { buildSchedule, type Slot } from "./schedule.ts";
@@ -117,6 +118,27 @@ test("the candidate's own CPU time is left out of the during reading", async () 
   const out = await runSlots({
     slots: slots.slice(0, 1),
     runOne: async () => ({ result: "ok", cpuMs: 700 }),
+    sleep: noSleep,
+    load: fakeLoad((w) => (w === during(0) ? 90 : 0)),
+  });
+  expect(out.disturbed).toEqual([]);
+  expect(out.results).toHaveLength(1);
+});
+
+test("a runSlot result's own CPU time comes from SlotRun.cpuMs, not the result", async () => {
+  const result: SlotResult = {
+    wallMs: 1000,
+    exitCode: 0,
+    timedOut: false,
+    signal: null,
+    stdoutPath: "o",
+    stderrPath: "e",
+    // @ts-expect-error SlotRun.cpuMs is the single source of own CPU time
+    cpuMs: 700,
+  };
+  const out = await runSlots({
+    slots: slots.slice(0, 1),
+    runOne: async () => ({ result, cpuMs: 700 }),
     sleep: noSleep,
     load: fakeLoad((w) => (w === during(0) ? 90 : 0)),
   });
