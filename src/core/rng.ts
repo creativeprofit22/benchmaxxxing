@@ -21,3 +21,15 @@ export function seedFrom(text: string): number {
   }
   return h >>> 0;
 }
+
+// Fisher–Yates shuffle into a new array.
+export function shuffle<T>(items: readonly T[], rng: () => number): T[] {
+  const out = [...items];
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    const tmp = out[i] as T;
+    out[i] = out[j] as T;
+    out[j] = tmp;
+  }
+  return out;
+}

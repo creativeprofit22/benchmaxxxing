@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { makeRng, seedFrom } from "./rng.ts";
+import { makeRng, seedFrom, shuffle } from "./rng.ts";
 
 test("makeRng(42) matches the bench kit's rng.mjs exactly", () => {
   // Source: the original bench-kit rng.mjs run with seed 42.
@@ -26,4 +26,15 @@ test("seedFrom is 32-bit FNV-1a", () => {
   expect(seedFrom("a")).toBe(0xe40c292c);
   // Source: the original bench-kit rng.mjs.
   expect(seedFrom("seed:aa")).toBe(2405454024);
+});
+
+test("shuffle is a seeded permutation that leaves its input alone", () => {
+  const input = [1, 2, 3, 4, 5, 6, 7, 8];
+  const out = shuffle(input, makeRng(42));
+  expect(input).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+  expect([...out].sort((a, b) => a - b)).toEqual(input);
+  expect(shuffle(input, makeRng(42))).toEqual(out);
+  // Source: the original bench-kit rng.mjs shuffle with makeRng(42).
+  expect(out).toEqual([3, 8, 2, 1, 7, 6, 4, 5]);
+  expect(shuffle([], makeRng(1))).toEqual([]);
 });
