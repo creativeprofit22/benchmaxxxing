@@ -101,7 +101,7 @@ test("bench run end to end: prints a win and appends one history line", async ()
       candidates: parsed.config.candidates,
       metric: "wallMs",
       verdict: { category: "win", text: out[0] },
-      runs: { max: 100, redone: 0, dropped: 0, unknown: 0 },
+      runs: { max: 100, redone: 0, dropped: 0, unknown: 0, tooSmall: 0 },
     },
   });
   const data = lines[0].data;

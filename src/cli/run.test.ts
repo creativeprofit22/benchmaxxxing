@@ -53,7 +53,14 @@ const record = (category: RunRecord["verdict"]["category"], text: string): RunRe
   metric: "wallMs",
   verdict: { category, text },
   interval: category === "win" ? { lower: 0.1, upper: 0.2 } : null,
-  runs: { used: category === "win" ? 4 : 0, max: 10, redone: 1, dropped: 0, unknown: 0 },
+  runs: {
+    used: category === "win" ? 4 : 0,
+    max: 10,
+    redone: 1,
+    dropped: 0,
+    unknown: 0,
+    tooSmall: 0,
+  },
 });
 
 const drive = (report: RunReport) => async (ctx: RunContext) => {

@@ -3,7 +3,7 @@
 import { seedFrom } from "../core/rng.ts";
 import { decideStop, type StopResult } from "../core/sequential.ts";
 import { compareAfterAA } from "../run/aa.ts";
-import { metricValue, slotTimeoutMs, type SlotResult } from "../run/command.ts";
+import { metricReading, slotTimeoutMs, type SlotResult } from "../run/command.ts";
 import type { LoadSource } from "../run/load.ts";
 import { runSlots, type KeptResult, type SlotRun } from "../run/loop.ts";
 import { buildSchedule } from "../run/schedule.ts";
@@ -107,7 +107,7 @@ export async function compare(opts: CompareOptions): Promise<Outcome> {
   const failed = (runs: Outcome["runs"]) => outcome("failed", { runs, failure: failure!.outcome });
 
   const measure = async (noise: number): Promise<Outcome> => {
-    const none = { used: 0, max: config.maxRuns, redone: 0, dropped: 0, unknown: 0 };
+    const none = { used: 0, max: config.maxRuns, redone: 0, dropped: 0, unknown: 0, tooSmall: 0 };
     if (failure) return failed(none);
     const minEffect = Math.max(config.minEffect, noise);
     const slots = buildSchedule({
@@ -127,6 +127,7 @@ export async function compare(opts: CompareOptions): Promise<Outcome> {
     let redone = 0;
     let dropped = 0;
     let unknown = 0;
+    let tooSmall = 0;
     for (let i = 0; i < slots.length; i += BATCH_SLOTS) {
       const out = await runSlots({
         ...loop,
@@ -139,10 +140,15 @@ export async function compare(opts: CompareOptions): Promise<Outcome> {
       if (failure) break;
       for (const { slot, result } of out.results) {
         if (slot.phase !== "measure") continue;
-        const value = metricValue(result, config.metric);
-        // Unknown values (no memory reading, say) stay out of the statistics and are counted.
-        if (value === null) {
+        const value = metricReading(result, config.metric);
+        // Missing values (no memory reading, say) and zeros (a ratio can't use them) stay out of
+        // the statistics and are counted apart.
+        if (value === "missing") {
           unknown++;
+          continue;
+        }
+        if (value === "too-small") {
+          tooSmall++;
           continue;
         }
         // A pair is the same repeat and item measured on both sides.
@@ -170,6 +176,7 @@ export async function compare(opts: CompareOptions): Promise<Outcome> {
       redone,
       dropped,
       unknown,
+      tooSmall,
     };
     if (failure) return failed(runs);
     // Running out of schedule (dropped slots leave pairs unfinished) also counts as max-reached.
@@ -204,6 +211,7 @@ export async function compare(opts: CompareOptions): Promise<Outcome> {
         redone: r.runs.redone + aaRedone,
         dropped: r.runs.dropped + aa.dropped,
         unknown: r.runs.unknown + aa.unknown,
+        tooSmall: r.runs.tooSmall + aa.tooSmall,
       },
     };
   }
@@ -213,6 +221,7 @@ export async function compare(opts: CompareOptions): Promise<Outcome> {
     redone: aaRedone,
     dropped: aa.dropped,
     unknown: aa.unknown,
+    tooSmall: aa.tooSmall,
   };
   return failure ? failed(runs) : outcome("too-noisy", { runs });
 }

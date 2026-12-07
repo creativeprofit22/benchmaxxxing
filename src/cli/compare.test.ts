@@ -356,3 +356,23 @@ test("the candidate's own CPU time reaches the busy guard", async () => {
   busyMs = 0;
   expect((await own(null)).runs.redone).toBeGreaterThan(0);
 });
+
+test("a CPU reading of 0 counts as too small, not as missing, in both the A/A check and the comparison", async () => {
+  // Every third run reads 0 ms of CPU time (Windows counts it in ~15.6 ms steps).
+  const cpu = (base: number) => (n: number) => ({ cpuMs: n % 3 === 0 ? 0 : base + wobble(n) });
+  const { runSlot } = fakeRunner(
+    { old: (n) => 100 + wobble(n), new: (n) => 100 + wobble(n) },
+    {},
+    { old: cpu(100), new: cpu(70) },
+  );
+  const o = await compare({
+    config: config({ metric: "cpuMs", aaRepeats: 5 }),
+    seed: 7,
+    runSlot,
+    load: idle,
+    sleep: noSleep,
+  });
+  expect(o.category).toBe("win");
+  expect(o.runs.unknown).toBe(0);
+  expect(o.runs.tooSmall).toBeGreaterThan(0);
+});

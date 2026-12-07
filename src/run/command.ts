@@ -47,10 +47,21 @@ export type SlotResult = {
 
 export type Metric = "wallMs" | "cpuMs" | "peakMemoryBytes";
 
-// The chosen metric's value, or null when it is unknown (or 0, which no ratio can use).
-export function metricValue(r: Partial<Pick<SlotResult, Metric>>, metric: Metric): number | null {
+// The chosen metric's value; "too-small" when it read 0 (e.g. CPU time under Windows' ~15.6 ms step),
+// which no ratio can use, and "missing" when there was no reading at all.
+export function metricReading(
+  r: Partial<Pick<SlotResult, Metric>>,
+  metric: Metric,
+): number | "missing" | "too-small" {
   const v = r[metric];
-  return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null;
+  if (typeof v !== "number" || !Number.isFinite(v) || v < 0) return "missing";
+  return v === 0 ? "too-small" : v;
+}
+
+// The chosen metric's value, or null when it is missing or too small to use.
+export function metricValue(r: Partial<Pick<SlotResult, Metric>>, metric: Metric): number | null {
+  const v = metricReading(r, metric);
+  return typeof v === "number" ? v : null;
 }
 
 export type RunSlotOptions = {

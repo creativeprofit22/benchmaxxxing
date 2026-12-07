@@ -3,13 +3,15 @@
 import type { Direction, Metric } from "./config.ts";
 
 export type Category = "win" | "loss" | "even" | "max-reached" | "too-noisy" | "failed";
-// unknown: good runs left out because the metric had no reading.
+// unknown: good runs left out because the metric had no reading;
+// tooSmall: good runs left out because the reading was 0, too small to measure.
 export type RunCounts = {
   used: number;
   max: number;
   redone: number;
   dropped: number;
   unknown: number;
+  tooSmall: number;
 };
 
 export type Outcome = {
@@ -111,10 +113,14 @@ export function explain(o: Outcome): string {
   if (verdict && o.runs.dropped > 0) {
     parts.push(`${runs(o.runs.dropped)} skipped because the machine stayed busy.`);
   }
+  const what = o.metric === "wallMs" ? "time" : RESOURCE[o.metric];
   if (o.runs.unknown > 0) {
-    const what = o.metric === "wallMs" ? "time" : RESOURCE[o.metric];
     const were = o.runs.unknown === 1 ? "was" : "were";
     parts.push(`${runs(o.runs.unknown)} had no ${what} reading and ${were} left out.`);
+  }
+  if (o.runs.tooSmall > 0) {
+    const were = o.runs.tooSmall === 1 ? "was" : "were";
+    parts.push(`${runs(o.runs.tooSmall)} used too little ${what} to measure and ${were} left out.`);
   }
   return parts.join(" ");
 }

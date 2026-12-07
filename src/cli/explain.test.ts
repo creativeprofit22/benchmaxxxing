@@ -9,7 +9,7 @@ const base: Outcome = {
   metric: "wallMs",
   interval: { lower: 0.183, upper: 0.236 },
   minEffect: 0.02,
-  runs: { used: 140, max: 1000, redone: 6, dropped: 0, unknown: 0 },
+  runs: { used: 140, max: 1000, redone: 6, dropped: 0, unknown: 0, tooSmall: 0 },
 };
 
 test("a win reads like the example", () => {
@@ -27,7 +27,12 @@ test("a loss turns the range around and says slower", () => {
 
 test("even says same speed and names the threshold", () => {
   const o: Outcome = { ...base, category: "even", interval: { lower: -0.01, upper: 0.012 } };
-  expect(explain({ ...o, runs: { used: 60, max: 1000, redone: 1, dropped: 0, unknown: 0 } })).toBe(
+  expect(
+    explain({
+      ...o,
+      runs: { used: 60, max: 1000, redone: 1, dropped: 0, unknown: 0, tooSmall: 0 },
+    }),
+  ).toBe(
     "B and A are the same speed: any difference is under 2% (sure). Stopped after 60 of 1,000 runs. 1 run re-done because the machine was busy.",
   );
 });
@@ -37,7 +42,7 @@ test("max-reached gives both ends and says not sure", () => {
     ...base,
     category: "max-reached",
     interval: { lower: -0.03, upper: 0.04 },
-    runs: { used: 1000, max: 1000, redone: 0, dropped: 2, unknown: 0 },
+    runs: { used: 1000, max: 1000, redone: 0, dropped: 2, unknown: 0, tooSmall: 0 },
   };
   expect(explain(o)).toBe(
     "No clear answer: B is between 3% slower and 4% faster than A (not sure). Stopped after 1,000 of 1,000 runs. 2 runs skipped because the machine stayed busy.",
@@ -52,12 +57,14 @@ test("too noisy explains why without a stop sentence", () => {
     ...base,
     category: "too-noisy",
     interval: null,
-    runs: { used: 0, max: 1000, redone: 0, dropped: 0, unknown: 0 },
+    runs: { used: 0, max: 1000, redone: 0, dropped: 0, unknown: 0, tooSmall: 0 },
   };
   expect(explain(o)).toBe(
     "No answer: the machine is too noisy, because A run against itself already looked different. Close heavy programs and try again.",
   );
-  expect(explain({ ...o, runs: { ...o.runs, redone: 9, dropped: 3, unknown: 0 } })).toBe(
+  expect(
+    explain({ ...o, runs: { ...o.runs, redone: 9, dropped: 3, unknown: 0, tooSmall: 0 } }),
+  ).toBe(
     "No answer: the machine stayed busy, so 3 runs had to be skipped. Close heavy programs and try again. 9 runs re-done because the machine was busy.",
   );
 });
@@ -67,7 +74,7 @@ test("a failed candidate names it and its error output", () => {
     ...base,
     category: "failed",
     interval: null,
-    runs: { used: 0, max: 1000, redone: 0, dropped: 0, unknown: 0 },
+    runs: { used: 0, max: 1000, redone: 0, dropped: 0, unknown: 0, tooSmall: 0 },
     failure: { candidate: "B", detail: "exited with code 1", stderrPath: "/r/7/stderr.txt" },
   };
   expect(explain(o)).toBe(
@@ -94,7 +101,10 @@ test("numbers: percentages round sensibly and counts get commas", () => {
   const tight: Outcome = { ...base, interval: { lower: 0.201, upper: 0.204 } };
   expect(explain(tight)).toStartWith("B is about 20% faster than A (sure).");
   expect(
-    explain({ ...base, runs: { used: 1, max: 12000, redone: 1, dropped: 0, unknown: 0 } }),
+    explain({
+      ...base,
+      runs: { used: 1, max: 12000, redone: 1, dropped: 0, unknown: 0, tooSmall: 0 },
+    }),
   ).toEndWith("Stopped after 1 of 12,000 runs. 1 run re-done because the machine was busy.");
 });
 
@@ -129,12 +139,26 @@ test("runs without a reading are counted in the verdict", () => {
   const mem: Outcome = {
     ...base,
     metric: "peakMemoryBytes",
-    runs: { used: 140, max: 1000, redone: 0, dropped: 0, unknown: 4 },
+    runs: { used: 140, max: 1000, redone: 0, dropped: 0, unknown: 4, tooSmall: 0 },
   };
   expect(explain(mem)).toBe(
     "B uses 18–24% less memory than A (sure). Stopped after 140 of 1,000 runs. 4 runs had no memory reading and were left out.",
   );
-  expect(explain({ ...mem, runs: { ...mem.runs, unknown: 1 } })).toEndWith(
+  expect(explain({ ...mem, runs: { ...mem.runs, unknown: 1, tooSmall: 0 } })).toEndWith(
     "1 run had no memory reading and was left out.",
+  );
+});
+
+test("runs whose reading was too small to measure get their own sentence", () => {
+  const cpu: Outcome = {
+    ...base,
+    metric: "cpuMs",
+    runs: { used: 140, max: 1000, redone: 0, dropped: 0, unknown: 1, tooSmall: 3 },
+  };
+  expect(explain(cpu)).toEndWith(
+    "1 run had no CPU time reading and was left out. 3 runs used too little CPU time to measure and were left out.",
+  );
+  expect(explain({ ...cpu, runs: { ...cpu.runs, unknown: 0, tooSmall: 1 } })).toEndWith(
+    "Stopped after 140 of 1,000 runs. 1 run used too little CPU time to measure and was left out.",
   );
 });

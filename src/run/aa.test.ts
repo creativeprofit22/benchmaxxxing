@@ -74,6 +74,7 @@ test("no successful runs is also too noisy", async () => {
     disturbed: 0,
     dropped: 0,
     unknown: 0,
+    tooSmall: 0,
   });
 });
 
@@ -94,6 +95,7 @@ test("on a pass, compare receives the measured noise", async () => {
     disturbed: 0,
     dropped: 0,
     unknown: 0,
+    tooSmall: 0,
     result: "within-noise",
   });
 });
@@ -123,6 +125,7 @@ test("an always-busy machine reports how many runs were dropped", async () => {
     disturbed: 72,
     dropped: 36,
     unknown: 0,
+    tooSmall: 0,
   });
   expect(compared).toBe(false);
 });
@@ -145,4 +148,23 @@ test("the chosen metric is compared, and runs without a reading are counted as u
   expect(out.ok).toBe(true);
   // Repeat 0 of every item on both sides: 3 items x 2 sides.
   expect(out.unknown).toBe(6);
+});
+
+test("a reading of 0 is counted as too small, not as missing", async () => {
+  const out = await checkNoise({
+    ...base,
+    metric: "cpuMs",
+    runOne: async (slot) => ({
+      result: {
+        wallMs: 100,
+        cpuMs: slot.repeat === 0 ? 0 : 100 + ((slot.repeat * 7) % 5),
+        exitCode: 0,
+        timedOut: false,
+        signal: null,
+      },
+    }),
+  });
+  expect(out.ok).toBe(true);
+  expect(out.unknown).toBe(0);
+  expect(out.tooSmall).toBe(6);
 });

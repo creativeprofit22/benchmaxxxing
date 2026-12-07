@@ -2,7 +2,7 @@
 // If the same thing can't match itself, the machine is too noisy for a verdict.
 import { pairedBootstrap, type ByItem } from "../core/stats.ts";
 import { noiseFromAA } from "../core/verdict.ts";
-import { metricValue, type Metric, type SlotResult } from "./command.ts";
+import { metricReading, type Metric, type SlotResult } from "./command.ts";
 import { runSlots, type KeptResult, type LoopOptions, type SlotRun } from "./loop.ts";
 import { buildSchedule, type Slot } from "./schedule.ts";
 
@@ -10,8 +10,8 @@ type Timing = Pick<SlotResult, "wallMs" | "exitCode" | "timedOut" | "signal"> &
   Partial<Pick<SlotResult, Metric>>;
 
 // disturbed: runs taken while the machine was busy; dropped: slots given up on after every re-run was busy;
-// unknown: good runs left out because the metric had no reading.
-type BusyCounts = { disturbed: number; dropped: number; unknown: number };
+// unknown: good runs left out because the metric had no reading; tooSmall: left out because it read 0.
+type BusyCounts = { disturbed: number; dropped: number; unknown: number; tooSmall: number };
 
 export type NoiseCheck =
   | ({ ok: true; noise: number } & BusyCounts)
@@ -51,15 +51,17 @@ export async function checkNoise<R extends Timing>({
   });
   const sides: Record<"A" | "B", Record<string, number[]>> = { A: {}, B: {} };
   let unknown = 0;
+  let tooSmall = 0;
   for (const { slot, result } of results) {
     if (slot.phase !== "measure" || !succeeded(result)) continue;
-    const value = metricValue(result, metric);
-    if (value === null) unknown++;
+    const value = metricReading(result, metric);
+    if (value === "missing") unknown++;
+    else if (value === "too-small") tooSmall++;
     else (sides[slot.candidate as "A" | "B"][slot.item] ??= []).push(value);
   }
   const ci = pairedBootstrap(sides.A as ByItem, sides.B as ByItem, { seed });
   const aa = noiseFromAA(ci);
-  const counts = { disturbed: disturbed.length, dropped: dropped.length, unknown };
+  const counts = { disturbed: disturbed.length, dropped: dropped.length, unknown, tooSmall };
   if (aa.passed && aa.noise !== undefined) return { ok: true, noise: aa.noise, ...counts };
   const reason =
     dropped.length > 0
