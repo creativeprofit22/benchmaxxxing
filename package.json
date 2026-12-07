@@ -1,0 +1,25 @@
+{
+  "name": "benchmaxxxing",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "bun scripts/bun-guard.ts && bun scripts/run-tests.ts fast",
+    "test:real": "bun scripts/bun-guard.ts && bun scripts/run-tests.ts real",
+    "typecheck": "bun scripts/bun-guard.ts && tsc --noEmit",
+    "lint": "oxlint",
+    "format": "oxfmt",
+    "check": "bun scripts/bun-guard.ts && bun scripts/check.ts",
+    "affected": "bun scripts/affected.ts"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.5",
+    "oxfmt": "0.81.0",
+    "oxlint": "1.96.0",
+    "typescript": "7.0.2"
+  },
+  "engines": {
+    "bun": ">=1.4.5"
+  },
+  "packageManager": "bun@1.4.5"
+}
