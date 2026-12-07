@@ -60,6 +60,12 @@ describe("selectTests", () => {
     });
   });
 
+  test("example samples run the cli fast tests", () => {
+    const s = selectTests(["examples/criteria.sample.json"]);
+    expect(s).toMatchObject({ all: false, layers: ["cli"], real: false });
+    expect(s.reasons).toHaveLength(1);
+  });
+
   test("unknown src paths run everything", () => {
     expect(selectTests(["src/other/a.ts"]).all).toBe(true);
     expect(selectTests(["src/a.ts"]).all).toBe(true);

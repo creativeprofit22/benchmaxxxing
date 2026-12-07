@@ -33,7 +33,7 @@ A lean benchmarking and self-improvement CLI, written in TypeScript and run by B
 - `bun run typecheck`: `tsc --noEmit`.
 - `bun run lint`: oxlint. `bun run format`: oxfmt rewrites files.
 - `bun run check`: oxlint, `oxfmt --check`, then every `scripts/check-*.ts`; exits 1 if any fails.
-- `bun run affected [base]`: tests only what changed since a git base (default HEAD, untracked files included), plus layers that depend on it. Real tests run only when src/run or src/connect changed; package.json, bun.lock, tsconfig, Oxc config or scripts/ run everything; docs run nothing.
+- `bun run affected [base]`: tests only what changed since a git base (default HEAD, untracked files included), plus layers that depend on it. Real tests run only when src/run or src/connect changed; package.json, bun.lock, tsconfig, Oxc config or scripts/ run everything; files in examples/ run the cli tests; docs run nothing.
 - `bun scripts/affected.ts --failed-only`: re-runs only the tests in `.gg/last-failed.json` (written after every test run), never the whole suite.
 - Rules belong in checks (`scripts/check-*.ts`) wherever possible, not in prose. The code is the source of truth: `scripts/check-agents.ts` fails when this file names a script or path that doesn't exist or skips a package script; fix this file, never add code to match it.
 

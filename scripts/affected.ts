@@ -47,6 +47,12 @@ export function selectTests(files: readonly string[]): Selection {
       reasons.push(`${file}: project config or tooling, run everything`);
       continue;
     }
+    // Sample files are read by the cli tests; docs still run nothing.
+    if (file.startsWith("examples/") && !file.endsWith(".md")) {
+      layers.add("cli");
+      reasons.push(`${file}: sample used by cli tests, cli`);
+      continue;
+    }
     const m = /^src\/([^/]+)\//.exec(file);
     if (!m) {
       if (file.startsWith("src/")) {
