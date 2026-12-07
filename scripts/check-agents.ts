@@ -14,6 +14,8 @@ export function isPathLike(text: string): boolean {
 function pathRef(text: string, line: number): Ref | undefined {
   const value = text.replace(/^\.\//, "");
   if (!isPathLike(value) || value === ".gg" || value.startsWith(".gg/")) return undefined;
+  // Home-folder and absolute paths live outside the repo.
+  if (/^(~[\\/]|[A-Za-z]:[\\/]|\/)/.test(value)) return undefined;
   return { kind: "path", value, line };
 }
 

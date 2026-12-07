@@ -25,6 +25,12 @@ describe("extractRefs", () => {
       "`.gg/last-failed.json` `.gg/` `.ts` `core` `tsc --noEmit` `oxfmt --check` `https://x.dev/a`";
     expect(extractRefs(doc)).toEqual([]);
   });
+  test("skips home-folder and absolute paths but keeps repo paths", () => {
+    const doc =
+      "`~/.gg/commands/` `E:/Projects/x.ts` `E:\\Projects\\x.ts` `/usr/local/bin` " +
+      "`.gg/commands/` `commands/bench.md`";
+    expect(extractRefs(doc)).toEqual([{ kind: "path", value: "commands/bench.md", line: 1 }]);
+  });
 });
 
 describe("findProblems", () => {
