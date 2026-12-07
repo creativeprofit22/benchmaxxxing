@@ -353,3 +353,39 @@ test("bench criteria usage and profile errors exit 2", async () => {
   expect(err[5]).toBe("  - colour: unknown field, expected one of agentNative, baseline, criteria");
   expect(USAGE).toContain("bench criteria [profile.json]");
 });
+
+test("bench detect writes the draft, then refuses to overwrite it", async () => {
+  const dir = tempRoot();
+  writeFileSync(join(dir, "package.json"), JSON.stringify({ scripts: { test: "x" } }));
+  const out: string[] = [];
+  const err: string[] = [];
+  const deps: MainDeps = { cwd: dir, out: (t) => out.push(t), err: (t) => err.push(t) };
+  expect(await main(["detect"], deps)).toBe(0);
+  expect(out[0]).toStartWith("Wrote .gg/bench/criteria.draft.json:");
+  expect(existsSync(join(dir, ".gg", "bench", "criteria.draft.json"))).toBe(true);
+  expect(await main(["detect", "."], deps)).toBe(1);
+  expect(err).toEqual([
+    "bench: .: .gg/bench/criteria.draft.json already exists; finish or delete it before drafting again.",
+  ]);
+});
+
+test("bench detect usage errors exit 2", async () => {
+  const dir = tempRoot();
+  writeFileSync(join(dir, "file.txt"), "x");
+  const err: string[] = [];
+  const deps: MainDeps = { cwd: dir, out: () => {}, err: (t) => err.push(t) };
+  expect(await main(["detect", "nowhere"], deps)).toBe(2);
+  expect(await main(["detect", "file.txt"], deps)).toBe(2);
+  expect(await main(["detect", ".", "extra"], deps)).toBe(2);
+  expect(await main(["detect", "--seed", "1"], deps)).toBe(2);
+  expect(await main(["detect", "--runs", "5"], deps)).toBe(2);
+  expect(err).toEqual([
+    `bench: nowhere: no such folder\n${USAGE}`,
+    `bench: file.txt: not a folder\n${USAGE}`,
+    `bench: unexpected argument "extra"\n${USAGE}`,
+    `bench: --seed does not work with detect\n${USAGE}`,
+    `bench: --runs does not work with detect\n${USAGE}`,
+  ]);
+  expect(readdirSync(dir)).toEqual(["file.txt"]);
+  expect(USAGE).toContain("bench detect [path]");
+});

@@ -2,8 +2,9 @@
 // `bench plan <config.json> [--runs N] [--seed N]`: a short pilot that suggests maxRuns.
 // `bench fresh [path]`: reports what is behind its latest release; exit 0 after any report.
 // `bench criteria [profile.json]`: one card per criterion; exit 0 after the cards, 2 on a bad profile.
+// `bench detect [path]`: writes <path>/.gg/bench/criteria.draft.json; exit 1 when it refuses to overwrite.
 // Exit codes: 0 verdict or advice, 1 none (too noisy, a candidate failed, or plan could measure no spread), 2 usage or config error.
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import type { Fetch } from "../connect/fresh.ts";
 import { parseArgs } from "node:util";
@@ -12,6 +13,7 @@ import type { LoadSource } from "../run/load.ts";
 import { compare } from "./compare.ts";
 import { configHash, loadConfig } from "./config.ts";
 import { executeCriteria } from "./criteria.ts";
+import { executeDetect } from "./detect.ts";
 import { count, explain, VERDICT_CATEGORIES } from "./explain.ts";
 import { executeFresh } from "./fresh.ts";
 import { executePlan, PILOT_RUNS, pilotSize } from "./plan.ts";
@@ -22,6 +24,7 @@ export const USAGE = [
   `       bench plan <config.json> [--runs N] [--seed N]   (pilot of ${PILOT_RUNS} runs per candidate by default)`,
   "       bench fresh [path]   (what is behind its latest release; path defaults to this folder)",
   "       bench criteria [profile.json]   (what to aim for and why; defaults to criteria.json, else the baseline)",
+  "       bench detect [path]   (drafts .gg/bench/criteria.draft.json from the project's own files)",
 ].join("\n");
 
 export type MainDeps = {
@@ -70,7 +73,13 @@ export async function main(argv: readonly string[], deps: MainDeps = {}): Promis
   }
   const [command, file, ...extra] = parsed.positionals;
   if (command === undefined) return usage("missing command");
-  if (command !== "run" && command !== "plan" && command !== "fresh" && command !== "criteria") {
+  if (
+    command !== "run" &&
+    command !== "plan" &&
+    command !== "fresh" &&
+    command !== "criteria" &&
+    command !== "detect"
+  ) {
     return usage(`unknown command "${command}"`);
   }
   if (command === "criteria") {
@@ -90,6 +99,27 @@ export async function main(argv: readonly string[], deps: MainDeps = {}): Promis
     }
     out(result.text);
     return 0;
+  }
+  if (command === "detect") {
+    if (extra.length > 0) return usage(`unexpected argument "${extra[0]}"`);
+    if (parsed.values.seed !== undefined) return usage("--seed does not work with detect");
+    if (parsed.values.runs !== undefined) return usage("--runs does not work with detect");
+    const label = file ?? ".";
+    const path = resolve(deps.cwd ?? process.cwd(), label);
+    if (!existsSync(path)) return usage(`${label}: no such folder`);
+    if (!statSync(path).isDirectory()) return usage(`${label}: not a folder`);
+    try {
+      const result = executeDetect({ path, label });
+      if (!result.ok) {
+        err(result.text);
+        return 1;
+      }
+      out(result.text);
+      return 0;
+    } catch (e) {
+      err(`bench: detect stopped with an error: ${message(e)}`);
+      return 1;
+    }
   }
   if (command === "fresh") {
     if (extra.length > 0) return usage(`unexpected argument "${extra[0]}"`);
