@@ -6,7 +6,7 @@ import type { RunSlotOptions, SlotResult } from "../run/command.ts";
 import type { LoadSource } from "../run/load.ts";
 import { runsDir } from "../run/retention.ts";
 import { configHash, parseConfig } from "./config.ts";
-import { main, type MainDeps } from "./main.ts";
+import { main, USAGE, type MainDeps } from "./main.ts";
 import { HISTORY_FILE } from "./run.ts";
 
 const temps: string[] = [];
@@ -159,14 +159,55 @@ test("usage errors exit 2", async () => {
   expect(await main(["run", "bench.json", "--seed", "1.5"], deps)).toBe(2);
   expect(await main(["run", "bench.json", "--fast"], deps)).toBe(2);
   expect(err.filter((l) => l.startsWith("bench: "))).toEqual([
-    "bench: missing command\nusage: bench run <config.json> [--seed N]",
-    'bench: unknown command "walk"\nusage: bench run <config.json> [--seed N]',
-    "bench: missing <config.json>\nusage: bench run <config.json> [--seed N]",
-    'bench: unexpected argument "b.json"\nusage: bench run <config.json> [--seed N]',
-    'bench: --seed: expected a whole number, got "1.5"\nusage: bench run <config.json> [--seed N]',
+    `bench: missing command\n${USAGE}`,
+    `bench: unknown command "walk"\n${USAGE}`,
+    `bench: missing <config.json>\n${USAGE}`,
+    `bench: unexpected argument "b.json"\n${USAGE}`,
+    `bench: --seed: expected a whole number, got "1.5"\n${USAGE}`,
     expect.stringContaining("--fast"),
   ]);
   const out: string[] = [];
   expect(await main(["--help"], { ...deps, out: (t) => out.push(t) })).toBe(0);
-  expect(out).toEqual(["usage: bench run <config.json> [--seed N]"]);
+  expect(out).toEqual([USAGE]);
+  expect(USAGE).toContain("bench plan <config.json> [--runs N] [--seed N]");
+});
+
+test("bench plan measures 30 runs per candidate by default and prints advice", async () => {
+  const { root, out, deps } = setup(goodConfig);
+  const slots: string[] = [];
+  const code = await main(["plan", "bench.json", "--seed", "4"], {
+    ...deps,
+    slotRunner: (opts) => {
+      slots.push(String(opts.slot));
+      return fakeSlot(opts);
+    },
+  });
+  expect(code).toBe(0);
+  // 2 items x 15 repeats + 1 warm-up repeat, per candidate.
+  expect(slots.filter((s) => !s.startsWith("aa-"))).toHaveLength(2 * 2 * 16);
+  expect(out[0]).toContain("Pilot: 30 runs of A and 30 runs of B.");
+  expect(out[0]).toMatch(/"maxRuns": \d+/);
+  expect(existsSync(join(root, HISTORY_FILE))).toBe(false);
+});
+
+test("bench plan exits 1 when a candidate fails and 2 on bad --runs", async () => {
+  const bad = {
+    ...goodConfig,
+    candidates: [goodConfig.candidates[0], { name: "B", command: "bun", args: ["boom"] }],
+  };
+  const failing = setup(bad);
+  expect(await main(["plan", "bench.json"], failing.deps)).toBe(1);
+  expect(failing.out[0]).toMatch(/^Can't plan: B exited with code 1\./);
+
+  const { deps, err } = setup(goodConfig);
+  expect(await main(["plan", "bench.json", "--runs", "1"], deps)).toBe(2);
+  expect(await main(["plan", "bench.json", "--runs", "ten"], deps)).toBe(2);
+  expect(await main(["run", "bench.json", "--runs", "20"], deps)).toBe(2);
+  expect(await main(["plan"], deps)).toBe(2);
+  expect(err.filter((l) => l.startsWith("bench: "))).toEqual([
+    `bench: --runs: expected a whole number of at least 2, got "1"\n${USAGE}`,
+    `bench: --runs: expected a whole number of at least 2, got "ten"\n${USAGE}`,
+    `bench: --runs only works with plan\n${USAGE}`,
+    `bench: missing <config.json>\n${USAGE}`,
+  ]);
 });

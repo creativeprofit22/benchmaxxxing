@@ -1,5 +1,6 @@
 // `bench run <config.json> [--seed N]`: checks the config, runs the comparison, prints the verdict.
-// Exit codes: 0 verdict, 1 no verdict (too noisy, a candidate failed), 2 usage or config error.
+// `bench plan <config.json> [--runs N] [--seed N]`: a short pilot that suggests maxRuns.
+// Exit codes: 0 verdict or advice, 1 none (too noisy, a candidate failed), 2 usage or config error.
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import type { RunSlotOptions, SlotResult } from "../run/command.ts";
@@ -7,9 +8,13 @@ import type { LoadSource } from "../run/load.ts";
 import { compare } from "./compare.ts";
 import { configHash, loadConfig } from "./config.ts";
 import { count, explain, VERDICT_CATEGORIES } from "./explain.ts";
+import { executePlan, PILOT_RUNS } from "./plan.ts";
 import { executeRun } from "./run.ts";
 
-export const USAGE = "usage: bench run <config.json> [--seed N]";
+export const USAGE = [
+  "usage: bench run <config.json> [--seed N]",
+  `       bench plan <config.json> [--runs N] [--seed N]   (pilot of ${PILOT_RUNS} runs per candidate by default)`,
+].join("\n");
 
 export type MainDeps = {
   cwd?: string;
@@ -41,7 +46,11 @@ export async function main(argv: readonly string[], deps: MainDeps = {}): Promis
       args: [...argv],
       allowPositionals: true,
       strict: true,
-      options: { seed: { type: "string" }, help: { type: "boolean", short: "h" } },
+      options: {
+        seed: { type: "string" },
+        runs: { type: "string" },
+        help: { type: "boolean", short: "h" },
+      },
     });
   } catch (e) {
     return usage(message(e));
@@ -52,12 +61,20 @@ export async function main(argv: readonly string[], deps: MainDeps = {}): Promis
   }
   const [command, file, ...extra] = parsed.positionals;
   if (command === undefined) return usage("missing command");
-  if (command !== "run") return usage(`unknown command "${command}"`);
+  if (command !== "run" && command !== "plan") return usage(`unknown command "${command}"`);
   if (file === undefined) return usage("missing <config.json>");
   if (extra.length > 0) return usage(`unexpected argument "${extra[0]}"`);
   const seedText = parsed.values.seed;
   if (seedText !== undefined && !(/^-?\d+$/.test(seedText) && Number.isSafeInteger(+seedText))) {
     return usage(`--seed: expected a whole number, got "${seedText}"`);
+  }
+  const runsText = parsed.values.runs;
+  if (runsText !== undefined && command !== "plan") return usage("--runs only works with plan");
+  if (
+    runsText !== undefined &&
+    !(/^\d+$/.test(runsText) && +runsText >= 2 && Number.isSafeInteger(+runsText))
+  ) {
+    return usage(`--runs: expected a whole number of at least 2, got "${runsText}"`);
   }
 
   const cwd = deps.cwd ?? process.cwd();
@@ -74,6 +91,29 @@ export async function main(argv: readonly string[], deps: MainDeps = {}): Promis
       ? Number(seedText)
       : (config.seed ?? Math.floor(Math.random() * 2 ** 31));
   const [A, B] = config.candidates;
+  if (command === "plan") {
+    const runs = runsText !== undefined ? Number(runsText) : PILOT_RUNS;
+    err(`bench: pilot of ${count(runs)} runs each of ${A.name} and ${B.name}, seed ${seed}`);
+    try {
+      const advice = await executePlan({
+        config,
+        seed,
+        runs,
+        root: deps.root ?? cwd,
+        runId: deps.runId,
+        now: deps.now,
+        slotRunner: deps.slotRunner,
+        load: deps.load,
+        sleep: deps.sleep,
+        log: err,
+      });
+      out(advice.text);
+      return advice.ok ? 0 : 1;
+    } catch (e) {
+      err(`bench: the pilot stopped with an error: ${message(e)}`);
+      return 1;
+    }
+  }
   err(
     `bench: comparing ${B.name} with ${A.name}, up to ${count(config.maxRuns)} runs, seed ${seed}`,
   );

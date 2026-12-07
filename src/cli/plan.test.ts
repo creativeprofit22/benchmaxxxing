@@ -1,0 +1,228 @@
+import { afterEach, expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { detectableEffect, pooledCv, runsForCv } from "../core/plan.ts";
+import { zForLevel } from "../core/stats.ts";
+import type { RunSlotOptions, SlotResult } from "../run/command.ts";
+import type { LoadSource } from "../run/load.ts";
+import { runsDir } from "../run/retention.ts";
+import { parseConfig, type Config } from "./config.ts";
+import { percent } from "./explain.ts";
+import { main } from "./main.ts";
+import { advise, explainPilot, runPilot, type PilotData } from "./plan.ts";
+import { HISTORY_FILE } from "./run.ts";
+
+const temps: string[] = [];
+afterEach(() => {
+  for (const dir of temps.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+function config(over: Record<string, unknown> = {}): Config {
+  const parsed = parseConfig({
+    candidates: [
+      { name: "A", command: "bun", args: ["-e", "slow"] },
+      { name: "B", command: "bun", args: ["-e", "fast"] },
+    ],
+    items: ["one", "two"],
+    maxRuns: 1000,
+    aaRepeats: 3,
+    ...over,
+  });
+  if (!parsed.ok) throw new Error(parsed.errors.join("; "));
+  return parsed.config;
+}
+
+const z = zForLevel(0.95);
+// A barely varies; B varies more, and its items sit far apart (which must not count as spread).
+const pilot: PilotData = {
+  values: {
+    A: { one: [99, 101, 99, 101], two: [199, 201, 199, 201] },
+    B: { one: [90, 110, 90, 110], two: [900, 1100, 900, 1100] },
+  },
+  noise: 0.005,
+  redone: 0,
+  unknown: 0,
+  tooSmall: 0,
+};
+
+test("advice names spread, runs needed, detectable size and the line to paste", () => {
+  const cvB = pooledCv(pilot.values.B!)!;
+  const needB = runsForCv(cvB, { z, relativeError: 0.02 })!;
+  const { ok, text } = advise(pilot, config());
+  expect(ok).toBe(true);
+  expect(text).toContain("Pilot: 8 runs of A and 8 runs of B.");
+  expect(text).toContain(
+    `- B: spread ${percent(cvB)}%. Seeing a 2% difference takes about ${needB} runs; with maxRuns 1,000 it can see differences down to ${percent(detectableEffect(cvB, 1000, z))}%.`,
+  );
+  expect(text).toContain(`Put this in your config: "maxRuns": ${needB}`);
+  expect(text).toContain("Why: B varies the most");
+  expect(text).toContain(
+    "This is an upper estimate: bench run stops as soon as the answer is clear",
+  );
+  expect(text).not.toContain("same-vs-same");
+});
+
+test("a quiet pair is still asked for at least the config minimum of 10 runs", () => {
+  const quiet = { ...pilot, values: { A: pilot.values.A!, B: pilot.values.A! } };
+  expect(advise(quiet, config()).text).toContain('"maxRuns": 10\n');
+});
+
+test("A/A noise above minEffect raises the target", () => {
+  const cvB = pooledCv(pilot.values.B!)!;
+  const { text } = advise({ ...pilot, noise: 0.04 }, config());
+  expect(text).toContain("measured 4% noise, more than minEffect (2%), so the advice aims at 4%");
+  expect(text).toContain(`"maxRuns": ${runsForCv(cvB, { z, relativeError: 0.04 })}`);
+});
+
+test("minEffect 0 with no noise gives detectable sizes but no suggestion", () => {
+  const { ok, text } = advise({ ...pilot, noise: 0 }, config({ minEffect: 0 }));
+  expect(ok).toBe(true);
+  expect(text).toContain("it can see differences down to");
+  expect(text).toContain("minEffect is 0");
+  expect(text).not.toContain('"maxRuns"');
+});
+
+test("no readings at all gives no suggestion and is not ok", () => {
+  const { ok, text } = advise({ ...pilot, values: { A: pilot.values.A!, B: {} } }, config());
+  expect(ok).toBe(false);
+  expect(text).toContain("- B: spread unknown");
+  expect(text).not.toContain('"maxRuns"');
+});
+
+const idle: LoadSource = { snapshot: () => ({ busyMs: 0, totalMs: 0 }) };
+function busyLoad(): LoadSource {
+  let busyMs = 0;
+  let totalMs = 0;
+  return { snapshot: () => ({ busyMs: (busyMs += 900), totalMs: (totalMs += 1000) }) };
+}
+
+function fakeRunner() {
+  const calls: { slot: string; cmd: string }[] = [];
+  let n = 0;
+  const runSlot = async (opts: Omit<RunSlotOptions, "runId" | "root">): Promise<SlotResult> => {
+    const cmd = opts.cmd.join(" ");
+    calls.push({ slot: String(opts.slot), cmd });
+    return {
+      wallMs: (cmd.includes("slow") ? 100 : 70) + ((n++ * 7) % 5),
+      exitCode: cmd.includes("boom") ? 1 : 0,
+      timedOut: false,
+      signal: null,
+      peakMemoryBytes: null,
+      cpuMs: null,
+      cpuScope: null,
+      stdoutPath: "out.txt",
+      stderrPath: "err.txt",
+    };
+  };
+  return { calls, runSlot };
+}
+
+const noSleep = async () => {};
+
+test("the pilot measures each candidate the asked number of times after the A/A check", async () => {
+  const { calls, runSlot } = fakeRunner();
+  const out = await runPilot({
+    config: config(),
+    seed: 1,
+    runs: 6,
+    runSlot,
+    load: idle,
+    sleep: noSleep,
+  });
+  if (out.kind !== "ok") throw new Error(`expected ok, got ${out.kind}`);
+  const sizes = Object.values(out.values).map((byItem) =>
+    Object.values(byItem).reduce((s, xs) => s + xs.length, 0),
+  );
+  expect(sizes).toEqual([6, 6]);
+  expect(out.noise).toBeGreaterThan(0);
+  // A/A: 2 sides x 2 items x (3 + 1 warm-up); pilot: 2 candidates x 2 items x (3 + 1 warm-up).
+  expect(calls.filter((c) => c.slot.startsWith("aa-"))).toHaveLength(16);
+  expect(calls.filter((c) => !c.slot.startsWith("aa-"))).toHaveLength(16);
+  expect(explainPilot(out, config()).ok).toBe(true);
+});
+
+test("a busy machine makes the A/A check fail and the plan says so", async () => {
+  const { runSlot } = fakeRunner();
+  const out = await runPilot({
+    config: config(),
+    seed: 1,
+    runs: 6,
+    runSlot,
+    load: busyLoad(),
+    sleep: noSleep,
+  });
+  expect(out.kind).toBe("too-noisy");
+  const { ok, text } = explainPilot(out, config());
+  expect(ok).toBe(false);
+  expect(text).toMatch(
+    /^Can't plan: the machine is too noisy \(\d+ run\(s\) dropped because the machine stayed busy\)\. Close heavy programs and try again\.$/,
+  );
+});
+
+test("a crashing candidate stops the pilot with compare's failure wording", async () => {
+  const { runSlot } = fakeRunner();
+  const cfg = config({
+    candidates: [
+      { name: "A", command: "bun", args: ["slow"] },
+      { name: "B", command: "bun", args: ["boom"] },
+    ],
+  });
+  const out = await runPilot({
+    config: cfg,
+    seed: 1,
+    runs: 6,
+    runSlot,
+    load: idle,
+    sleep: noSleep,
+  });
+  expect(explainPilot(out, cfg)).toEqual({
+    ok: false,
+    text: "Can't plan: B exited with code 1. Its error output is in err.txt.",
+  });
+});
+
+test("bench plan never touches the config or the history", async () => {
+  const root = mkdtempSync(join(tmpdir(), "bmx-cli-plan-"));
+  temps.push(root);
+  const file = join(root, "bench.json");
+  const body = `${JSON.stringify({ ...config(), seed: undefined }, null, 2)}\n`;
+  writeFileSync(file, body);
+  const { runSlot } = fakeRunner();
+  const out: string[] = [];
+  const code = await main(["plan", "bench.json", "--runs", "4", "--seed", "3"], {
+    cwd: root,
+    runId: "plan-1",
+    now: () => 0,
+    slotRunner: async (opts: RunSlotOptions) => {
+      mkdirSync(join(runsDir(opts.root!), opts.runId, String(opts.slot)), { recursive: true });
+      return runSlot(opts);
+    },
+    load: idle,
+    sleep: noSleep,
+    out: (t) => out.push(t),
+    err: () => {},
+  });
+  expect(code).toBe(0);
+  expect(out.join("\n")).toContain('"maxRuns": ');
+  expect(readFileSync(file, "utf8")).toBe(body);
+  expect(existsSync(join(root, HISTORY_FILE))).toBe(false);
+  // A good plan cleans up its slot folder like a passing run.
+  expect(existsSync(join(runsDir(root), "plan-1"))).toBe(false);
+});
+
+test("every item gets at least 2 pilot runs, so a tiny --runs still measures spread", async () => {
+  const { runSlot } = fakeRunner();
+  const cfg = config({ aaRepeats: 0 });
+  const out = await runPilot({
+    config: cfg,
+    seed: 1,
+    runs: 2,
+    runSlot,
+    load: idle,
+    sleep: noSleep,
+  });
+  if (out.kind !== "ok") throw new Error(`expected ok, got ${out.kind}`);
+  expect(Object.values(out.values.A!).map((xs) => xs.length)).toEqual([2, 2]);
+  expect(advise(out, cfg).ok).toBe(true);
+});

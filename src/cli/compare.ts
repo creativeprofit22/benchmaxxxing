@@ -22,10 +22,10 @@ export type CompareOptions = {
   sleep?: (ms: number) => Promise<unknown>;
 };
 
-const succeeded = (r: SlotResult): boolean =>
+export const succeeded = (r: SlotResult): boolean =>
   r.exitCode === 0 && !r.timedOut && r.signal === null && Number.isFinite(r.wallMs);
 
-function describeFailure(r: SlotResult, timeoutMs: number): string {
+export function describeFailure(r: SlotResult, timeoutMs: number): string {
   if (r.timedOut) return `took longer than its ${(timeoutMs / 1000).toFixed(1)} s time limit`;
   if (r.signal) return `was killed by signal ${r.signal}`;
   if (r.exitCode === null) return "could not start";

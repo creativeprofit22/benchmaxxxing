@@ -65,7 +65,7 @@ export function appendHistory(root: string, line: HistoryLine): void {
   appendFileSync(file, `${JSON.stringify(stamp(HISTORY_KIND, line, HISTORY_SCHEMA))}\n`);
 }
 
-function logCleanup(cleanup: CleanupReport, log: (message: string) => void): void {
+export function logCleanup(cleanup: CleanupReport, log: (message: string) => void): void {
   for (const { id, reason } of cleanup.refused) log(`clean-up refused to delete ${id}: ${reason}`);
   if (cleanup.error) log(`clean-up failed: ${cleanup.error.message}`);
 }
