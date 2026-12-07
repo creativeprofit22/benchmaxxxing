@@ -68,6 +68,20 @@ describe("pure layers", () => {
       "fs",
       "child_process",
       "bun",
+      "node:tls",
+      "node:http2",
+      "node:dgram",
+      "node:dns",
+      "node:dns/promises",
+      "node:worker_threads",
+      "node:cluster",
+      "tls",
+      "http2",
+      "dgram",
+      "dns",
+      "dns/promises",
+      "worker_threads",
+      "cluster",
     ]) {
       expect(rules("src/core/a.ts", `import x from "${mod}";`)).toEqual([
         `core must stay pure but imports "${mod}"`,
@@ -84,12 +98,56 @@ describe("pure layers", () => {
     expect(rules("src/core/a.ts", "await fetch(url);")).toEqual([
       "core must stay pure but uses fetch",
     ]);
-    for (const api of ["file", "write", "spawn", "spawnSync", "$", "serve"]) {
+    for (const api of [
+      "file",
+      "write",
+      "spawn",
+      "spawnSync",
+      "$",
+      "serve",
+      "connect",
+      "listen",
+      "udpSocket",
+      "dns",
+    ]) {
       expect(rules("src/core/a.ts", `Bun.${api}(x);`)).toEqual([
         `core must stay pure but uses Bun.${api}`,
       ]);
     }
     expect(rules("src/core/a.ts", "const v = Bun.version; obj.fetch(x); prefetch(y);")).toEqual([]);
+  });
+  test("WebSocket is forbidden in core and fine in run", () => {
+    expect(rules("src/core/a.ts", "const ws = new WebSocket(u);")).toEqual([
+      "core must stay pure but uses WebSocket",
+    ]);
+    expect(rules("src/run/a.ts", "const ws = new WebSocket(u);")).toEqual([]);
+    expect(rules("src/core/a.ts", 'import { join } from "node:path";')).toEqual([]);
+  });
+  test("indirect fetch and Bun forms are forbidden in core", () => {
+    const indirect = "core must stay pure but uses Bun indirectly";
+    expect(rules("src/core/a.ts", "const { spawn } = Bun;")).toEqual([indirect]);
+    expect(rules("src/core/a.ts", 'Bun["file"](p);')).toEqual([indirect]);
+    expect(rules("src/core/a.ts", "const B = Bun;")).toEqual([indirect]);
+    expect(rules("src/contract/a.ts", "Bun[name](x);")).toEqual([
+      "contract must stay pure but uses Bun indirectly",
+    ]);
+    expect(rules("src/core/a.ts", "globalThis.fetch(u);")).toEqual([
+      "core must stay pure but uses globalThis.fetch",
+    ]);
+    expect(rules("src/core/a.ts", "globalThis.Bun.spawn(x);")).toEqual([
+      "core must stay pure but uses globalThis.Bun.spawn",
+    ]);
+    expect(rules("src/core/a.ts", "const f = fetch;")).toEqual([
+      "core must stay pure but uses fetch",
+    ]);
+    const allowed = [
+      "const v = Bun.version;",
+      "obj.fetch(x); prefetch(y); fetcher(z); myBun(1);",
+      "// Bun fetch const { spawn } = Bun;",
+      'const s = "Bun fetch"; const t = `Bun["file"] ${fetchless}`;',
+    ].join("\n");
+    expect(rules("src/core/a.ts", allowed)).toEqual([]);
+    expect(rules("src/run/a.ts", "const { spawn } = Bun; const f = fetch;")).toEqual([]);
   });
   test("comments and strings do not count", () => {
     const src = [

@@ -19,6 +19,13 @@ const IO_MODULES = new Set([
   "https",
   "os",
   "bun",
+  "tls",
+  "http2",
+  "dgram",
+  "dns",
+  "dns/promises",
+  "worker_threads",
+  "cluster",
 ]);
 
 export type Violation = { file: string; line: number; rule: string };
@@ -130,8 +137,15 @@ export function layerOf(path: string): string | undefined {
   return parts[0] === "src" && parts.length > 2 ? parts[1] : undefined;
 }
 
-const IO_APIS =
-  /(?<![.\w$])fetch\s*\(|(?<![.\w$])Bun\s*\.\s*(?:file|write|spawnSync|spawn|serve|\$)(?![\w$])/g;
+// A bare global, or the same global reached through globalThis/self/window.
+const GLOBAL = String.raw`(?:(?<![.\w$])|(?<![.\w$])(?:globalThis|self|window)\s*\.\s*)`;
+// Any reference to fetch or WebSocket (calls, aliases), and the Bun I/O members.
+const IO_APIS = new RegExp(
+  String.raw`${GLOBAL}(?:fetch|WebSocket|Bun\s*\.\s*(?:file|write|spawnSync|spawn|serve|connect|listen|udpSocket|dns|\$))(?![\w$])`,
+  "g",
+);
+// Bun used other than as Bun.name: destructuring, Bun["x"], aliasing.
+const BUN_INDIRECT = new RegExp(String.raw`${GLOBAL}Bun(?![\w$])(?!\s*\.\s*[A-Za-z_$])`, "g");
 
 export function checkFile(path: string, source: string): Violation[] {
   const file = path.replace(/\\/g, "/");
@@ -175,11 +189,18 @@ export function checkFile(path: string, source: string): Violation[] {
   if (pure) {
     const code = stripCode(source, { blankStrings: true });
     for (const m of code.matchAll(IO_APIS)) {
-      const api = m[0].replace(/\s+/g, "").replace(/\($/, "");
+      const api = m[0].replace(/\s+/g, "");
       out.push({
         file,
         line: lineAt(code, m.index),
         rule: `${layer} must stay pure but uses ${api}`,
+      });
+    }
+    for (const m of code.matchAll(BUN_INDIRECT)) {
+      out.push({
+        file,
+        line: lineAt(code, m.index),
+        rule: `${layer} must stay pure but uses Bun indirectly`,
       });
     }
   }
