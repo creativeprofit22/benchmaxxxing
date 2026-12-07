@@ -8,7 +8,12 @@ import { buildSchedule, type Slot } from "./schedule.ts";
 
 type Timing = Pick<SlotResult, "wallMs" | "exitCode" | "timedOut" | "signal">;
 
-export type NoiseCheck = { ok: true; noise: number } | { ok: false; verdict: string };
+// disturbed: runs taken while the machine was busy; dropped: slots given up on after every re-run was busy.
+type BusyCounts = { disturbed: number; dropped: number };
+
+export type NoiseCheck =
+  | ({ ok: true; noise: number } & BusyCounts)
+  | ({ ok: false; verdict: string } & BusyCounts);
 
 export type NoiseCheckArgs = LoopOptions & {
   baseline: string;
@@ -33,7 +38,11 @@ export async function checkNoise({
   ...loop
 }: NoiseCheckArgs): Promise<NoiseCheck> {
   const slots = buildSchedule({ candidates: ["A", "B"], items, repeats, warmupRepeats, seed });
-  const { results } = await runSlots({ ...loop, slots, runOne: (slot) => runOne(slot, baseline) });
+  const { results, disturbed, dropped } = await runSlots({
+    ...loop,
+    slots,
+    runOne: (slot) => runOne(slot, baseline),
+  });
   const sides: Record<"A" | "B", Record<string, number[]>> = { A: {}, B: {} };
   for (const { slot, result } of results) {
     if (slot.phase !== "measure" || !succeeded(result)) continue;
@@ -41,10 +50,16 @@ export async function checkNoise({
   }
   const ci = pairedBootstrap(sides.A as ByItem, sides.B as ByItem, { seed });
   const aa = noiseFromAA(ci);
-  if (aa.passed && aa.noise !== undefined) return { ok: true, noise: aa.noise };
+  const counts = { disturbed: disturbed.length, dropped: dropped.length };
+  if (aa.passed && aa.noise !== undefined) return { ok: true, noise: aa.noise, ...counts };
+  const reason =
+    dropped.length > 0
+      ? `${dropped.length} run(s) dropped because the machine stayed busy`
+      : aa.reason;
   return {
     ok: false,
-    verdict: `machine too noisy: ${aa.reason}. Close heavy programs and try again.`,
+    verdict: `machine too noisy: ${reason}. Close heavy programs and try again.`,
+    ...counts,
   };
 }
 
@@ -53,9 +68,10 @@ export async function compareAfterAA<T>({
   compare,
   ...args
 }: NoiseCheckArgs & { compare: (noise: number) => Promise<T> }): Promise<
-  { ok: true; noise: number; result: T } | { ok: false; verdict: string }
+  | ({ ok: true; noise: number; result: T } & BusyCounts)
+  | ({ ok: false; verdict: string } & BusyCounts)
 > {
   const aa = await checkNoise(args);
   if (!aa.ok) return aa;
-  return { ok: true, noise: aa.noise, result: await compare(aa.noise) };
+  return { ...aa, result: await compare(aa.noise) };
 }

@@ -71,6 +71,8 @@ test("no successful runs is also too noisy", async () => {
   expect(out).toEqual({
     ok: false,
     verdict: "machine too noisy: A/A run produced no interval. Close heavy programs and try again.",
+    disturbed: 0,
+    dropped: 0,
   });
 });
 
@@ -85,5 +87,39 @@ test("on a pass, compare receives the measured noise", async () => {
     },
   });
   expect(got).toHaveLength(1);
-  expect(out).toEqual({ ok: true, noise: got[0]!, result: "within-noise" });
+  expect(out).toEqual({
+    ok: true,
+    noise: got[0]!,
+    disturbed: 0,
+    dropped: 0,
+    result: "within-noise",
+  });
+});
+
+test("an always-busy machine reports how many runs were dropped", async () => {
+  let busyMs = 0;
+  let totalMs = 0;
+  const busy: LoadSource = {
+    snapshot: () => ({ busyMs: (busyMs += 900), totalMs: (totalMs += 1000) }),
+  };
+  let compared = false;
+  const out = await compareAfterAA({
+    ...base,
+    load: busy,
+    maxRequeues: 1,
+    runOne: stable,
+    compare: async () => {
+      compared = true;
+      return "result";
+    },
+  });
+  // 2 sides x 3 items x 6 repeats = 36 slots, each tried twice and then dropped.
+  expect(out).toEqual({
+    ok: false,
+    verdict:
+      "machine too noisy: 36 run(s) dropped because the machine stayed busy. Close heavy programs and try again.",
+    disturbed: 72,
+    dropped: 36,
+  });
+  expect(compared).toBe(false);
 });
