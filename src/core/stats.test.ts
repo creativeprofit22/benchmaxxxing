@@ -91,6 +91,18 @@ describe("madZScores", () => {
     expect(madZScores([7, 7, 7])).toEqual([0, 0, 0]);
     expect(madZScores([])).toEqual([]);
   });
+
+  test("keeps scores parallel to the input when some values are not finite", () => {
+    // Source: by hand, finite values [1, 2, 3, 100]: median 2.5, |x − 2.5| = [1.5, 0.5, 0.5, 97.5], MAD 1.
+    const z = madZScores([1, Number.NaN, 2, 3, 100]);
+    expect(z).toHaveLength(5);
+    expect(z[1]).toBeNaN();
+    expect(z[0]).toBeCloseTo(0.6745 * (1 - 2.5), 12);
+    expect(z[4]).toBeCloseTo(0.6745 * (100 - 2.5), 12);
+    const none = madZScores([Number.NaN, Infinity]);
+    expect(none).toHaveLength(2);
+    none.forEach((x) => expect(x).toBeNaN());
+  });
 });
 
 describe("wilson", () => {

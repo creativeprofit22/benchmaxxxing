@@ -387,15 +387,18 @@ export function passAtK(n: number, c: number, k: number): number | undefined {
 
 // Modified z-scores 0.6745·(x − median)/MAD (Iglewicz–Hoaglin, as hyperfine);
 // falls back to the mean absolute deviation when MAD is 0.
+// Parallel to the input: non-finite entries get NaN so z[i] always scores values[i].
 export function madZScores(values: readonly number[]): number[] {
   const xs = finite(values);
   const m = median(xs);
-  if (m === undefined) return [];
+  if (m === undefined) return values.map(() => Number.NaN);
+  const score = (f: (x: number) => number) =>
+    values.map((x) => (Number.isFinite(x) ? f(x) : Number.NaN));
   const mad = median(xs.map((x) => Math.abs(x - m)))!;
   if (mad === 0) {
     const meanAd = mean(xs.map((x) => Math.abs(x - m)))!;
-    if (meanAd === 0) return xs.map(() => 0);
-    return xs.map((x) => (x - m) / (1.253314 * meanAd));
+    if (meanAd === 0) return score(() => 0);
+    return score((x) => (x - m) / (1.253314 * meanAd));
   }
-  return xs.map((x) => (0.6745 * (x - m)) / mad);
+  return score((x) => (0.6745 * (x - m)) / mad);
 }
