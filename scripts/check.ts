@@ -5,7 +5,10 @@ const checks: { name: string; cmd: string[] }[] = [
   { name: "oxlint", cmd: [process.execPath, "run", "lint"] },
   { name: "oxfmt --check", cmd: [process.execPath, "run", "format", "--check"] },
 ];
-for (const file of [...new Glob("scripts/check-*.ts").scanSync({ cwd: "." })].sort()) {
+const checkFiles = [...new Glob("scripts/check-*.ts").scanSync({ cwd: "." })]
+  .filter((file) => !file.endsWith(".test.ts"))
+  .sort();
+for (const file of checkFiles) {
   checks.push({ name: file, cmd: [process.execPath, file] });
 }
 
