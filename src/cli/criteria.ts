@@ -13,7 +13,7 @@ import {
   type Flag,
   type TargetSource,
 } from "../core/criteria.ts";
-import { configHash, loadConfig } from "./config.ts";
+import { benchConfigHash, loadBenchConfig } from "./config.ts";
 import { readHistory, type HistoryLine } from "./run.ts";
 
 export const DEFAULT_PROFILE = "criteria.json";
@@ -83,11 +83,11 @@ export function executeCriteria(opts: CriteriaOptions): CriteriaResult {
     if (check === undefined || !("config" in check)) {
       return { criterion, measured: null, checkProblem: null };
     }
-    const loaded = loadConfig(resolve(base, check.config));
+    const loaded = loadBenchConfig(resolve(base, check.config));
     if (!loaded.ok) {
       return { criterion, measured: null, checkProblem: loaded.errors.join("; ") };
     }
-    return { criterion, measured: latest(history, configHash(loaded.config)), checkProblem: null };
+    return { criterion, measured: latest(history, benchConfigHash(loaded)), checkProblem: null };
   });
   return { ok: true, text: formatCards(header, cards) };
 }

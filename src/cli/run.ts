@@ -7,14 +7,15 @@ import { readVersioned, stamp } from "../contract/versioned.ts";
 import { runSlot, type RunSlotOptions, type SlotResult } from "../run/command.ts";
 import { withRun, type CleanupReport } from "../run/retention.ts";
 import type { Candidate, Metric } from "./config.ts";
+import type { AgentRunRecord } from "./agent-run.ts";
 import type { Category, RunCounts } from "./explain.ts";
 
 export const HISTORY_FILE = ".gg/history.jsonl";
 export const HISTORY_KIND = "history-line";
 export const HISTORY_SCHEMA = 1;
 
-// What a run reports about itself; executeRun adds id, date and git commit.
-export type RunRecord = {
+// What a command run reports about itself; executeRun adds id, date and git commit.
+export type CommandRunRecord = {
   configHash: string;
   seed: number;
   candidates: Candidate[];
@@ -23,6 +24,8 @@ export type RunRecord = {
   interval: { lower: number; upper: number } | null;
   runs: RunCounts;
 };
+// Agent runs add `kind: "agent"`; command lines stay as they were, with no kind.
+export type RunRecord = CommandRunRecord | AgentRunRecord;
 export type HistoryLine = { id: string; date: string; commit: string | null } & RunRecord;
 
 // ok: the run reached a verdict it stands behind; false for "machine too noisy" and other non-results.

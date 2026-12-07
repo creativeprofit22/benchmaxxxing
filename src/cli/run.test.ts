@@ -8,7 +8,7 @@ import {
   HISTORY_FILE,
   executeRun,
   type RunContext,
-  type RunRecord,
+  type CommandRunRecord,
   type RunReport,
 } from "./run.ts";
 
@@ -43,7 +43,10 @@ async function fakeSlot(opts: RunSlotOptions): Promise<SlotResult> {
   };
 }
 
-const record = (category: RunRecord["verdict"]["category"], text: string): RunRecord => ({
+const record = (
+  category: CommandRunRecord["verdict"]["category"],
+  text: string,
+): CommandRunRecord => ({
   configHash: "f".repeat(64),
   seed: 7,
   candidates: [

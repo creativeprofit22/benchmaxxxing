@@ -1,7 +1,12 @@
 // Reads and checks a `bench run` config by hand: every problem names the field and what it expects.
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { dirname } from "node:path";
+import type { AgentConnector } from "../connect/agent.ts";
+import { agentConnectors } from "../connect/connectors.ts";
+import type { Registry } from "../contract/registry.ts";
 import { parseRivals, type Rival } from "../core/rivals.ts";
+import { agentConfigHash, parseAgentConfig, type AgentConfig } from "./agent-config.ts";
 import type { Metric } from "../run/command.ts";
 
 export type { Metric, Rival };
@@ -207,7 +212,7 @@ export function parseConfig(raw: unknown): ConfigResult {
   return { ok: true, config };
 }
 
-export function loadConfig(path: string): ConfigResult {
+function readJson(path: string): { ok: true; raw: unknown } | { ok: false; errors: string[] } {
   let text: string;
   try {
     text = readFileSync(path, "utf8");
@@ -224,7 +229,51 @@ export function loadConfig(path: string): ConfigResult {
       errors: [`${path}: expected valid JSON, got a parse error (${(error as Error).message})`],
     };
   }
-  return parseConfig(raw);
+  return { ok: true, raw };
+}
+
+export function loadConfig(path: string): ConfigResult {
+  const read = readJson(path);
+  return read.ok ? parseConfig(read.raw) : read;
+}
+
+export type BenchConfigResult =
+  | { ok: true; kind: "command"; config: Config }
+  | { ok: true; kind: "agent"; config: AgentConfig }
+  | { ok: false; errors: string[] };
+
+// Either kind of config: `"kind": "agent"` compares coding agents, no kind compares commands.
+export function loadBenchConfig(
+  path: string,
+  opts: { connectors?: Registry<AgentConnector> } = {},
+): BenchConfigResult {
+  const read = readJson(path);
+  if (!read.ok) return read;
+  const raw = read.raw;
+  if (typeof raw === "object" && raw !== null && !Array.isArray(raw) && "kind" in raw) {
+    const kind = (raw as Record<string, unknown>).kind;
+    if (kind !== "agent") {
+      return {
+        ok: false,
+        errors: [
+          `kind: expected "agent" (or no kind for a command config), got ${JSON.stringify(kind)}`,
+        ],
+      };
+    }
+    const r = parseAgentConfig(raw as Record<string, unknown>, {
+      baseDir: dirname(path),
+      connectors: opts.connectors ?? agentConnectors,
+    });
+    return r.ok ? { ok: true, kind: "agent", config: r.config } : r;
+  }
+  const r = parseConfig(raw);
+  return r.ok ? { ok: true, kind: "command", config: r.config } : r;
+}
+
+export function benchConfigHash(
+  loaded: { kind: "command"; config: Config } | { kind: "agent"; config: AgentConfig },
+): string {
+  return loaded.kind === "agent" ? agentConfigHash(loaded.config) : configHash(loaded.config);
 }
 
 // Rivals are left out so adding them never changes the hash. Fixed key order with every default filled in, so equal configs hash equally however they're written.

@@ -3,15 +3,20 @@
 // `bench fresh [path]`: reports what is behind its latest release; exit 0 after any report.
 // `bench criteria [profile.json]`: one card per criterion; exit 0 after the cards, 2 on a bad profile.
 // `bench detect [path]`: writes <path>/.gg/bench/criteria.draft.json; exit 1 when it refuses to overwrite.
-// Exit codes: 0 verdict or advice, 1 none (too noisy, a candidate failed, or plan could measure no spread), 2 usage or config error.
+// Agent configs ("kind": "agent") run a fixed tally instead; plan refuses them.
+// Exit codes: 0 verdict, tally or advice, 1 none (too noisy, a candidate failed, or plan could measure no spread), 2 usage or config error.
 import { existsSync, statSync } from "node:fs";
 import { resolve } from "node:path";
+import type { AgentConnector } from "../connect/agent.ts";
+import { agentConnectors } from "../connect/connectors.ts";
 import type { Fetch } from "../connect/fresh.ts";
+import type { Registry } from "../contract/registry.ts";
 import { parseArgs } from "node:util";
 import type { RunSlotOptions, SlotResult } from "../run/command.ts";
 import type { LoadSource } from "../run/load.ts";
 import { compare } from "./compare.ts";
-import { configHash, loadConfig } from "./config.ts";
+import { driveAgentRun } from "./agent-run.ts";
+import { benchConfigHash, configHash, loadBenchConfig } from "./config.ts";
 import { executeCriteria } from "./criteria.ts";
 import { executeDetect } from "./detect.ts";
 import { count, explain, VERDICT_CATEGORIES } from "./explain.ts";
@@ -40,6 +45,9 @@ export type MainDeps = {
   sleep?: (ms: number) => Promise<unknown>;
   out?: (text: string) => void;
   err?: (text: string) => void;
+  // Agent configs: which connectors exist, and where temp work folders go (tests only).
+  agentConnectors?: Registry<AgentConnector>;
+  agentTempBase?: string;
 };
 
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -161,12 +169,60 @@ export async function main(argv: readonly string[], deps: MainDeps = {}): Promis
   }
 
   const cwd = deps.cwd ?? process.cwd();
-  const loaded = loadConfig(resolve(cwd, file));
+  const connectors = deps.agentConnectors ?? agentConnectors;
+  const loaded = loadBenchConfig(resolve(cwd, file), { connectors });
   if (!loaded.ok) {
     const n = loaded.errors.length;
     err(`bench: ${file} has ${n} problem${n === 1 ? "" : "s"}:`);
     for (const e of loaded.errors) err(`  - ${e}`);
     return 2;
+  }
+  if (loaded.kind === "agent") {
+    if (command === "plan") {
+      return usage(
+        `${file} is an agent config; plan only sizes command configs, agent runs are a fixed tally`,
+      );
+    }
+    const config = loaded.config;
+    const seed =
+      seedText !== undefined
+        ? Number(seedText)
+        : (config.seed ?? Math.floor(Math.random() * 2 ** 31));
+    const [A, B] = config.candidates;
+    const slots = 2 * config.tasks.length * config.repeats;
+    err(
+      `bench: tally of ${B.name} (${B.model}) and ${A.name} (${A.model}): ${count(slots)} agent runs, seed ${seed}`,
+    );
+    try {
+      const report = await executeRun(
+        {
+          root: deps.root ?? cwd,
+          runId: deps.runId,
+          now: deps.now,
+          commit: deps.commit,
+          slotRunner: deps.slotRunner,
+          log: err,
+        },
+        (ctx) =>
+          driveAgentRun(
+            {
+              config,
+              configHash: benchConfigHash(loaded),
+              seed,
+              root: deps.root ?? cwd,
+              connectors,
+              tempBase: deps.agentTempBase,
+              log: err,
+            },
+            ctx,
+          ),
+      );
+      out(report.record.verdict.text);
+      return report.ok ? 0 : 1;
+    } catch (e) {
+      err(`bench: the run stopped with an error: ${message(e)}`);
+      return 1;
+    }
   }
   const config = loaded.config;
   const seed =

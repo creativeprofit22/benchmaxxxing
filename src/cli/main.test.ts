@@ -391,3 +391,107 @@ test("bench detect usage errors exit 2", async () => {
   expect(readdirSync(dir)).toEqual(["file.txt"]);
   expect(USAGE).toContain("bench detect [path]");
 });
+
+// Agent config with the free fake connector; the check "answer-is-ok" is judged by agentSlot below.
+function agentProject(): string {
+  const root = tempRoot();
+  mkdirSync(join(root, "task"));
+  writeFileSync(join(root, "task", "answer.txt"), "no");
+  writeFileSync(join(root, "fixer.md"), '@fake {"write": {"answer.txt": "ok"}, "tokens": 100}');
+  writeFileSync(
+    join(root, "agent.json"),
+    JSON.stringify({
+      kind: "agent",
+      candidates: [
+        { name: "plain", connector: "fake", model: "fake" },
+        {
+          name: "fixer",
+          connector: "fake",
+          model: "fake",
+          instructions: { file: "fixer.md", as: "agents-md" },
+        },
+      ],
+      tasks: [
+        {
+          id: "t1",
+          prompt: "Make the check pass.",
+          files: "task",
+          check: { command: "answer-is-ok" },
+        },
+      ],
+      repeats: 2,
+    }),
+  );
+  return root;
+}
+async function agentSlot(opts: RunSlotOptions): Promise<SlotResult> {
+  const dir = join(runsDir(opts.root!), opts.runId, String(opts.slot));
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "stdout.txt"), "");
+  writeFileSync(join(dir, "stderr.txt"), "");
+  const file = join(opts.cwd ?? ".", "answer.txt");
+  return {
+    wallMs: 1,
+    exitCode: existsSync(file) && readFileSync(file, "utf8") === "ok" ? 0 : 1,
+    timedOut: false,
+    signal: null,
+    peakMemoryBytes: null,
+    cpuMs: null,
+    cpuScope: null,
+    stdoutPath: join(dir, "stdout.txt"),
+    stderrPath: join(dir, "stderr.txt"),
+  };
+}
+
+test("bench run on an agent config prints a tally and records an agent history line", async () => {
+  const root = agentProject();
+  const out: string[] = [];
+  const err: string[] = [];
+  const code = await main(["run", "agent.json", "--seed", "4"], {
+    cwd: root,
+    slotRunner: agentSlot,
+    commit: () => null,
+    agentTempBase: join(root, "tmp"),
+    out: (t) => out.push(t),
+    err: (t) => err.push(t),
+  });
+  expect(code).toBe(0);
+  expect(err[0]).toBe("bench: tally of fixer (fake) and plain (fake): 4 agent runs, seed 4");
+  expect(out.join("\n")).toStartWith(
+    "Tally, not a sure answer: fixer passed 2 of 2 checks, plain passed 0 of 2.",
+  );
+  expect(out.join("\n")).toContain(
+    "Tokens and estimated cost (information only): fixer 200 tokens",
+  );
+  const lines = readFileSync(join(root, HISTORY_FILE), "utf8").trim().split("\n");
+  expect(lines).toHaveLength(1);
+  expect(JSON.parse(lines[0]!).data).toMatchObject({
+    kind: "agent",
+    seed: 4,
+    verdict: { category: "tally" },
+  });
+});
+
+test("bench plan refuses an agent config; a bad agent config exits 2", async () => {
+  const root = agentProject();
+  const err: string[] = [];
+  expect(await main(["plan", "agent.json"], { cwd: root, err: (t) => err.push(t) })).toBe(2);
+  expect(err[0]).toStartWith(
+    "bench: agent.json is an agent config; plan only sizes command configs, agent runs are a fixed tally",
+  );
+  writeFileSync(
+    join(root, "bad.json"),
+    JSON.stringify({
+      kind: "agent",
+      candidates: [],
+      tasks: [{ id: "t1", prompt: "p", files: "task", check: { command: "x" } }],
+    }),
+  );
+  const bad: string[] = [];
+  expect(await main(["run", "bad.json"], { cwd: root, err: (t) => bad.push(t) })).toBe(2);
+  expect(bad).toEqual([
+    "bench: bad.json has 1 problem:",
+    "  - candidates: expected a list of exactly 2 candidates, baseline first, got []",
+  ]);
+  expect(existsSync(join(root, HISTORY_FILE))).toBe(false);
+});

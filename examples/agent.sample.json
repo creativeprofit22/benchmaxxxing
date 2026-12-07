@@ -1,0 +1,22 @@
+{
+  "kind": "agent",
+  "candidates": [
+    { "name": "baseline", "connector": "fake", "model": "fake" },
+    {
+      "name": "check-first",
+      "connector": "fake",
+      "model": "fake",
+      "instructions": { "file": "agent-instructions.md", "as": "agents-md" }
+    }
+  ],
+  "tasks": [
+    {
+      "id": "answer-ok",
+      "prompt": "Make `bun check.ts` pass: answer.txt must say ok.",
+      "files": "agent-task",
+      "check": { "command": "bun", "args": ["check.ts"] }
+    }
+  ],
+  "repeats": 3,
+  "timeoutMinutes": 2
+}
