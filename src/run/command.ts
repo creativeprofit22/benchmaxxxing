@@ -5,6 +5,7 @@ import { appendFileSync, closeSync, mkdirSync, openSync } from "node:fs";
 import { join } from "node:path";
 import { median } from "../core/stats.ts";
 import { runsDir } from "./retention.ts";
+import { DEFAULT_INTERVAL_MS, samplePeakMemory, type CpuScope, type Sampler } from "./sampler.ts";
 
 export const DEFAULT_TIMEOUT_FACTOR = 5;
 export const DEFAULT_FIRST_RUN_CEILING_MS = 600_000;
@@ -35,9 +36,22 @@ export type SlotResult = {
   timedOut: boolean;
   // Set when the child died from a signal we didn't send (crash, OOM kill); null otherwise.
   signal: string | null;
+  // Sampled peak memory (whole tree on Windows); null when no reading was taken, never 0.
+  peakMemoryBytes: number | null;
+  // User + system CPU time; cpuScope says whether it covers the whole tree or the direct child.
+  cpuMs: number | null;
+  cpuScope: CpuScope | null;
   stdoutPath: string;
   stderrPath: string;
 };
+
+export type Metric = "wallMs" | "cpuMs" | "peakMemoryBytes";
+
+// The chosen metric's value, or null when it is unknown (or 0, which no ratio can use).
+export function metricValue(r: Partial<Pick<SlotResult, Metric>>, metric: Metric): number | null {
+  const v = r[metric];
+  return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null;
+}
 
 export type RunSlotOptions = {
   cmd: readonly string[];
@@ -49,6 +63,8 @@ export type RunSlotOptions = {
   slot: number | string;
   // Project folder; output goes to <root>/.gg/runs/<runId>/<slot>/, where clean-up looks.
   root?: string;
+  // How often memory is sampled; defaults to 50 ms.
+  sampleIntervalMs?: number;
 };
 
 function killTree(pid: number): void {
@@ -84,6 +100,7 @@ export function runSlot(opts: RunSlotOptions): Promise<SlotResult> {
     let settled = false;
     let timedOut = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let sampler: Sampler | undefined;
     const start = performance.now();
     const finish = (exitCode: number | null, error?: Error, signal: string | null = null) => {
       if (settled) return;
@@ -93,14 +110,20 @@ export function runSlot(opts: RunSlotOptions): Promise<SlotResult> {
       if (error) appendFileSync(stderrPath, `${error.message}\n`);
       const killedBy = timedOut ? null : signal;
       if (killedBy) appendFileSync(stderrPath, `killed by signal ${killedBy}\n`);
-      resolve({
-        wallMs,
-        exitCode: timedOut ? null : exitCode,
-        timedOut,
-        signal: killedBy,
-        stdoutPath,
-        stderrPath,
-      });
+      const sampled = sampler?.stop() ?? Promise.resolve(null);
+      void sampled.then((m) =>
+        resolve({
+          wallMs,
+          exitCode: timedOut ? null : exitCode,
+          timedOut,
+          signal: killedBy,
+          peakMemoryBytes: m?.peakBytes ?? null,
+          cpuMs: m?.cpuMs ?? null,
+          cpuScope: m?.cpuScope ?? null,
+          stdoutPath,
+          stderrPath,
+        }),
+      );
     };
     try {
       const child = spawn(file, args, {
@@ -113,6 +136,11 @@ export function runSlot(opts: RunSlotOptions): Promise<SlotResult> {
       });
       closeSync(outFd);
       closeSync(errFd);
+      if (child.pid !== undefined) {
+        sampler = samplePeakMemory(child.pid, {
+          intervalMs: opts.sampleIntervalMs ?? DEFAULT_INTERVAL_MS,
+        });
+      }
       child.once("error", (err) => finish(null, err));
       child.once("exit", (code, signal) => finish(code, undefined, signal));
       timer = setTimeout(() => {

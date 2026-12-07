@@ -20,7 +20,7 @@ A lean benchmarking and self-improvement CLI, written in TypeScript and run by B
 ## Commands
 
 - `bench run <config.json> [--seed N]`: compares two commands and prints a plain-words verdict; every run appends one line to `.gg/history.jsonl`. Exit 0 verdict, 1 no verdict (too noisy or a candidate failed), 2 usage or config error. Entry point `bin/bench.ts` (run it as `bun bin/bench.ts run <config.json>`); code in `src/cli/main.ts`.
-- Config: `candidates` (exactly 2 `{name, command, args}`, baseline first), `items` (each reaches the command as `{item}` in args and env `BENCH_ITEM`), `metric` ("wall-time"), `direction` ("lower"/"higher"), `minEffect` (0.02), `maxRuns` (1000), `alpha` (0.05), `timeoutFactor` (5), `seed`, `aaRepeats` (5; 0 skips the noise check). Checks live in `src/cli/config.ts`.
+- Config: `candidates` (exactly 2 `{name, command, args}`, baseline first), `items` (each reaches the command as `{item}` in args and env `BENCH_ITEM`), `metric` ("wallMs", "cpuMs" or "peakMemoryBytes"; old "wall-time" means "wallMs"), `direction` ("lower"/"higher"), `minEffect` (0.02), `maxRuns` (1000), `alpha` (0.05), `timeoutFactor` (5), `seed`, `aaRepeats` (5; 0 skips the noise check), `sampleIntervalMs` (50; how often memory is sampled). Checks live in `src/cli/config.ts`.
 
 ## Scripts
 

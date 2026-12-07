@@ -133,3 +133,23 @@ test("slot output lands where clean-up scans: <root>/.gg/runs/<runId>/<slot>/", 
   expect(r.stdoutPath).toBe(join(root, ".gg", "runs", "run-shared", "2", "stdout.txt"));
   expect(scanRuns(root).map((run) => run.id)).toEqual(["run-shared"]);
 });
+
+test("records peak memory and CPU time of a child holding a 200 MB buffer", async () => {
+  const MB = 1024 * 1024;
+  const r = await runSlot({
+    cmd: node(
+      `const b = Buffer.alloc(200 * ${MB}, 1); const t = Date.now(); while (Date.now() - t < 300) {}`,
+    ),
+    timeoutMs: 60_000,
+    runId: "run-mem",
+    slot: 0,
+    root,
+    sampleIntervalMs: 20,
+  });
+  expect(r.exitCode).toBe(0);
+  expect(r.peakMemoryBytes).toBeGreaterThan(150 * MB);
+  if (process.platform !== "darwin") {
+    expect(r.cpuMs).toBeGreaterThan(0);
+    expect(r.cpuScope).toBe(process.platform === "win32" ? "tree" : "child");
+  }
+});

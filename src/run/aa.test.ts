@@ -73,6 +73,7 @@ test("no successful runs is also too noisy", async () => {
     verdict: "machine too noisy: A/A run produced no interval. Close heavy programs and try again.",
     disturbed: 0,
     dropped: 0,
+    unknown: 0,
   });
 });
 
@@ -92,6 +93,7 @@ test("on a pass, compare receives the measured noise", async () => {
     noise: got[0]!,
     disturbed: 0,
     dropped: 0,
+    unknown: 0,
     result: "within-noise",
   });
 });
@@ -120,6 +122,27 @@ test("an always-busy machine reports how many runs were dropped", async () => {
       "machine too noisy: 36 run(s) dropped because the machine stayed busy. Close heavy programs and try again.",
     disturbed: 72,
     dropped: 36,
+    unknown: 0,
   });
   expect(compared).toBe(false);
+});
+
+test("the chosen metric is compared, and runs without a reading are counted as unknown", async () => {
+  const out = await checkNoise({
+    ...base,
+    metric: "peakMemoryBytes",
+    runOne: async (slot) => ({
+      result: {
+        // Wall time alone would look far too noisy; memory is steady.
+        wallMs: slot.candidate === "B" ? 150 : 100,
+        peakMemoryBytes: slot.repeat === 0 ? null : 1000 + ((slot.repeat * 7) % 5),
+        exitCode: 0,
+        timedOut: false,
+        signal: null,
+      },
+    }),
+  });
+  expect(out.ok).toBe(true);
+  // Repeat 0 of every item on both sides: 3 items x 2 sides.
+  expect(out.unknown).toBe(6);
 });

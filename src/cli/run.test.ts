@@ -35,6 +35,9 @@ async function fakeSlot(opts: RunSlotOptions): Promise<SlotResult> {
     exitCode: 0,
     timedOut: false,
     signal: null,
+    peakMemoryBytes: null,
+    cpuMs: null,
+    cpuScope: null,
     stdoutPath: join(dir, "stdout.txt"),
     stderrPath: join(dir, "stderr.txt"),
   };
@@ -47,9 +50,10 @@ const record = (category: RunRecord["verdict"]["category"], text: string): RunRe
     { name: "A", command: "a", args: [] },
     { name: "B", command: "b", args: ["{item}"] },
   ],
+  metric: "wallMs",
   verdict: { category, text },
   interval: category === "win" ? { lower: 0.1, upper: 0.2 } : null,
-  runs: { used: category === "win" ? 4 : 0, max: 10, redone: 1, dropped: 0 },
+  runs: { used: category === "win" ? 4 : 0, max: 10, redone: 1, dropped: 0, unknown: 0 },
 });
 
 const drive = (report: RunReport) => async (ctx: RunContext) => {

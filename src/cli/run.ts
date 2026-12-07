@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { stamp } from "../contract/versioned.ts";
 import { runSlot, type RunSlotOptions, type SlotResult } from "../run/command.ts";
 import { withRun, type CleanupReport } from "../run/retention.ts";
-import type { Candidate } from "./config.ts";
+import type { Candidate, Metric } from "./config.ts";
 import type { Category, RunCounts } from "./explain.ts";
 
 export const HISTORY_FILE = ".gg/history.jsonl";
@@ -18,6 +18,7 @@ export type RunRecord = {
   configHash: string;
   seed: number;
   candidates: Candidate[];
+  metric: Metric;
   verdict: { category: Category; text: string };
   interval: { lower: number; upper: number } | null;
   runs: RunCounts;

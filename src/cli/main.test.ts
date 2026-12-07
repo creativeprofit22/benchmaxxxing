@@ -35,6 +35,9 @@ async function fakeSlot(opts: RunSlotOptions): Promise<SlotResult> {
     exitCode: cmd.includes("boom") ? 1 : 0,
     timedOut: false,
     signal: null,
+    peakMemoryBytes: null,
+    cpuMs: null,
+    cpuScope: null,
     stdoutPath: join(dir, "stdout.txt"),
     stderrPath: join(dir, "stderr.txt"),
   };
@@ -96,8 +99,9 @@ test("bench run end to end: prints a win and appends one history line", async ()
       configHash: configHash(parsed.config),
       seed: 42,
       candidates: parsed.config.candidates,
+      metric: "wallMs",
       verdict: { category: "win", text: out[0] },
-      runs: { max: 100, redone: 0, dropped: 0 },
+      runs: { max: 100, redone: 0, dropped: 0, unknown: 0 },
     },
   });
   const data = lines[0].data;
@@ -139,7 +143,7 @@ test("a bad config prints every field error and exits 2 without running", async 
   expect(await main(["run", "bench.json"], deps)).toBe(2);
   expect(err).toEqual([
     "bench: bench.json has 3 problems:",
-    "  - color: unknown field, expected one of candidates, items, metric, direction, minEffect, maxRuns, alpha, timeoutFactor, seed, aaRepeats",
+    "  - color: unknown field, expected one of candidates, items, metric, direction, minEffect, maxRuns, alpha, timeoutFactor, seed, aaRepeats, sampleIntervalMs",
     "  - candidates: expected a list of exactly 2 candidates, baseline first, got []",
     "  - maxRuns: expected a whole number of at least 10, got 5",
   ]);

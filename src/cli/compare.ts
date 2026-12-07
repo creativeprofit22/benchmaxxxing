@@ -3,7 +3,7 @@
 import { seedFrom } from "../core/rng.ts";
 import { decideStop, type StopResult } from "../core/sequential.ts";
 import { compareAfterAA } from "../run/aa.ts";
-import { slotTimeoutMs, type SlotResult } from "../run/command.ts";
+import { metricValue, slotTimeoutMs, type SlotResult } from "../run/command.ts";
 import type { LoadSource } from "../run/load.ts";
 import { runSlots, type KeptResult, type SlotRun } from "../run/loop.ts";
 import { buildSchedule } from "../run/schedule.ts";
@@ -69,8 +69,10 @@ export async function compare(opts: CompareOptions): Promise<Outcome> {
       env: { BENCH_ITEM: item },
       timeoutMs,
       slot: `${prefix}${String(slotNo++).padStart(4, "0")}`,
+      sampleIntervalMs: config.sampleIntervalMs,
     });
-    return { result: { ...result, timeoutMs } };
+    // The busy guard reads the candidate's own CPU time only from SlotRun.cpuMs.
+    return { result: { ...result, timeoutMs }, cpuMs: result.cpuMs ?? undefined };
   };
 
   // Only runs the loop keeps (idle machine) count: a busy machine's timeout or crash is re-done.
@@ -97,6 +99,7 @@ export async function compare(opts: CompareOptions): Promise<Outcome> {
     baseline: A.name,
     candidate: B.name,
     direction: config.direction,
+    metric: config.metric,
     interval: null,
     minEffect: config.minEffect,
     ...extra,
@@ -104,7 +107,7 @@ export async function compare(opts: CompareOptions): Promise<Outcome> {
   const failed = (runs: Outcome["runs"]) => outcome("failed", { runs, failure: failure!.outcome });
 
   const measure = async (noise: number): Promise<Outcome> => {
-    const none = { used: 0, max: config.maxRuns, redone: 0, dropped: 0 };
+    const none = { used: 0, max: config.maxRuns, redone: 0, dropped: 0, unknown: 0 };
     if (failure) return failed(none);
     const minEffect = Math.max(config.minEffect, noise);
     const slots = buildSchedule({
@@ -123,6 +126,7 @@ export async function compare(opts: CompareOptions): Promise<Outcome> {
     let stop: StopResult | undefined;
     let redone = 0;
     let dropped = 0;
+    let unknown = 0;
     for (let i = 0; i < slots.length; i += BATCH_SLOTS) {
       const out = await runSlots({
         ...loop,
@@ -135,11 +139,17 @@ export async function compare(opts: CompareOptions): Promise<Outcome> {
       if (failure) break;
       for (const { slot, result } of out.results) {
         if (slot.phase !== "measure") continue;
+        const value = metricValue(result, config.metric);
+        // Unknown values (no memory reading, say) stay out of the statistics and are counted.
+        if (value === null) {
+          unknown++;
+          continue;
+        }
         // A pair is the same repeat and item measured on both sides.
         const key = `${slot.repeat}\u0000${slot.item}`;
         const half = halves.get(key) ?? {};
-        if (slot.candidate === A.name) half.a = result.wallMs;
-        else half.b = result.wallMs;
+        if (slot.candidate === A.name) half.a = value;
+        else half.b = value;
         halves.set(key, half);
         if (half.a !== undefined && half.b !== undefined) {
           diffs.push(relativeGain(half.a, half.b, config.direction));
@@ -159,6 +169,7 @@ export async function compare(opts: CompareOptions): Promise<Outcome> {
       max: config.maxRuns,
       redone,
       dropped,
+      unknown,
     };
     if (failure) return failed(runs);
     // Running out of schedule (dropped slots leave pairs unfinished) also counts as max-reached.
@@ -178,6 +189,7 @@ export async function compare(opts: CompareOptions): Promise<Outcome> {
     repeats: config.aaRepeats,
     warmupRepeats: WARMUP_REPEATS,
     seed: seedFrom(`${seed}:aa`),
+    metric: config.metric,
     runOne: (slot) => runCandidate(A, slot.item, "aa-"),
     onKept: (kept) => keep(A.name, kept),
     compare: measure,
@@ -187,9 +199,20 @@ export async function compare(opts: CompareOptions): Promise<Outcome> {
     const r = aa.result;
     return {
       ...r,
-      runs: { ...r.runs, redone: r.runs.redone + aaRedone, dropped: r.runs.dropped + aa.dropped },
+      runs: {
+        ...r.runs,
+        redone: r.runs.redone + aaRedone,
+        dropped: r.runs.dropped + aa.dropped,
+        unknown: r.runs.unknown + aa.unknown,
+      },
     };
   }
-  const runs = { used: 0, max: config.maxRuns, redone: aaRedone, dropped: aa.dropped };
+  const runs = {
+    used: 0,
+    max: config.maxRuns,
+    redone: aaRedone,
+    dropped: aa.dropped,
+    unknown: aa.unknown,
+  };
   return failure ? failed(runs) : outcome("too-noisy", { runs });
 }

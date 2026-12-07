@@ -102,6 +102,7 @@ export async function main(argv: readonly string[], deps: MainDeps = {}): Promis
             configHash: configHash(config),
             seed,
             candidates: config.candidates,
+            metric: config.metric,
             verdict: { category: outcome.category, text: explain(outcome) },
             interval: outcome.interval,
             runs: outcome.runs,

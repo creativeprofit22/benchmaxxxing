@@ -125,25 +125,29 @@ test("the candidate's own CPU time is left out of the during reading", async () 
   expect(out.results).toHaveLength(1);
 });
 
-test("a runSlot result's own CPU time comes from SlotRun.cpuMs, not the result", async () => {
+test("own CPU time is read only from SlotRun.cpuMs, never from result.cpuMs", async () => {
   const result: SlotResult = {
     wallMs: 1000,
     exitCode: 0,
     timedOut: false,
     signal: null,
+    peakMemoryBytes: null,
+    cpuMs: 700,
+    cpuScope: "tree",
     stdoutPath: "o",
     stderrPath: "e",
-    // @ts-expect-error SlotRun.cpuMs is the single source of own CPU time
-    cpuMs: 700,
   };
-  const out = await runSlots({
-    slots: slots.slice(0, 1),
-    runOne: async () => ({ result, cpuMs: 700 }),
-    sleep: noSleep,
-    load: fakeLoad((w) => (w === during(0) ? 90 : 0)),
-  });
-  expect(out.disturbed).toEqual([]);
-  expect(out.results).toHaveLength(1);
+  const run = (cpuMs?: number) =>
+    runSlots({
+      slots: slots.slice(0, 1),
+      runOne: async () => ({ result, cpuMs }),
+      sleep: noSleep,
+      load: fakeLoad((w) => (w === during(0) ? 90 : 0)),
+      maxRequeues: 0,
+    });
+  // The result carries 700 ms of CPU time, but without SlotRun.cpuMs the run counts as busy.
+  expect((await run()).dropped).toHaveLength(1);
+  expect((await run(700)).results).toHaveLength(1);
 });
 
 test("the before gap is slept for every slot", async () => {

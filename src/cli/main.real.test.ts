@@ -57,6 +57,8 @@ test("bench run on two real bun -e candidates says the no-op wins and records it
   expect(data.candidates.map((c: { name: string }) => c.name)).toEqual(["sleepy", "noop"]);
   expect(data.interval.lower).toBeGreaterThan(0);
   expect(data.runs.max).toBe(40);
+  expect(data.metric).toBe("wallMs");
+  expect(data.runs.unknown).toBe(0);
   expect(data.runs.used).toBeGreaterThanOrEqual(10);
   expect(Date.parse(data.date)).not.toBeNaN();
   expect(typeof data.id).toBe("string");

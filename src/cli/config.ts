@@ -1,14 +1,18 @@
 // Reads and checks a `bench run` config by hand: every problem names the field and what it expects.
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import type { Metric } from "../run/command.ts";
+
+export type { Metric };
 
 export type Direction = "lower" | "higher";
+export const METRICS: readonly Metric[] = ["wallMs", "cpuMs", "peakMemoryBytes"];
 export type Candidate = { name: string; command: string; args: string[] };
 export type Config = {
   // Exactly two; the first is the baseline "A".
   candidates: [Candidate, Candidate];
   items: string[];
-  metric: "wall-time";
+  metric: Metric;
   direction: Direction;
   minEffect: number;
   maxRuns: number;
@@ -16,17 +20,19 @@ export type Config = {
   timeoutFactor: number;
   seed?: number;
   aaRepeats: number;
+  sampleIntervalMs: number;
 };
 export type ConfigResult = { ok: true; config: Config } | { ok: false; errors: string[] };
 
 export const CONFIG_DEFAULTS = Object.freeze({
-  metric: "wall-time",
+  metric: "wallMs",
   direction: "lower",
   minEffect: 0.02,
   maxRuns: 1000,
   alpha: 0.05,
   timeoutFactor: 5,
   aaRepeats: 5,
+  sampleIntervalMs: 50,
 } as const);
 
 const FIELDS = [
@@ -40,6 +46,7 @@ const FIELDS = [
   "timeoutFactor",
   "seed",
   "aaRepeats",
+  "sampleIntervalMs",
 ];
 const CANDIDATE_FIELDS = ["name", "command", "args"];
 
@@ -114,7 +121,14 @@ export function parseConfig(raw: unknown): ConfigResult {
     return v as T;
   };
   const d = CONFIG_DEFAULTS;
-  const metric = pick("metric", d.metric, (v) => v === "wall-time", '"wall-time"');
+  // "wall-time" is the name before cpuMs and peakMemoryBytes existed.
+  const rawMetric = pick<Metric | "wall-time">(
+    "metric",
+    d.metric,
+    (v) => v === "wall-time" || METRICS.includes(v as Metric),
+    '"wallMs", "cpuMs" or "peakMemoryBytes"',
+  );
+  const metric: Metric = rawMetric === "wall-time" ? "wallMs" : rawMetric;
   const direction = pick<Direction>(
     "direction",
     d.direction,
@@ -157,6 +171,12 @@ export function parseConfig(raw: unknown): ConfigResult {
     (v) => Number.isSafeInteger(v) && (v as number) >= 0,
     "a whole number of at least 0 (0 skips the noise check)",
   );
+  const sampleIntervalMs = pick(
+    "sampleIntervalMs",
+    d.sampleIntervalMs,
+    (v) => Number.isSafeInteger(v) && (v as number) >= 10,
+    "a whole number of milliseconds, at least 10",
+  );
 
   if (errors.length > 0) return { ok: false, errors };
   const config: Config = {
@@ -169,6 +189,7 @@ export function parseConfig(raw: unknown): ConfigResult {
     alpha,
     timeoutFactor,
     aaRepeats,
+    sampleIntervalMs,
   };
   if (seed !== undefined) config.seed = seed;
   return { ok: true, config };
@@ -210,6 +231,7 @@ export function normaliseConfig(config: Config): Config {
     alpha: config.alpha,
     timeoutFactor: config.timeoutFactor,
     aaRepeats: config.aaRepeats,
+    sampleIntervalMs: config.sampleIntervalMs,
   };
   if (config.seed !== undefined) out.seed = config.seed;
   return out;

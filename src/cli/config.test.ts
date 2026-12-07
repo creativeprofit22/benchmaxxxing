@@ -40,7 +40,7 @@ test("a minimal config gets every default", () => {
 test("every field can be set", () => {
   const r = parseConfig({
     ...minimal,
-    metric: "wall-time",
+    metric: "peakMemoryBytes",
     direction: "higher",
     minEffect: 0,
     maxRuns: 10,
@@ -48,6 +48,7 @@ test("every field can be set", () => {
     timeoutFactor: 2.5,
     seed: 7,
     aaRepeats: 0,
+    sampleIntervalMs: 25,
   });
   expect(r.ok).toBe(true);
   if (r.ok) {
@@ -59,6 +60,8 @@ test("every field can be set", () => {
       timeoutFactor: 2.5,
       seed: 7,
       aaRepeats: 0,
+      sampleIntervalMs: 25,
+      metric: "peakMemoryBytes",
     });
   }
 });
@@ -69,7 +72,17 @@ test("a non-object config is one error", () => {
 
 test("each bad field names the field and the expected value", () => {
   const cases: [string, unknown, string][] = [
-    ["metric", "cpu", 'metric: expected "wall-time", got "cpu"'],
+    ["metric", "cpu", 'metric: expected "wallMs", "cpuMs" or "peakMemoryBytes", got "cpu"'],
+    [
+      "sampleIntervalMs",
+      5,
+      "sampleIntervalMs: expected a whole number of milliseconds, at least 10, got 5",
+    ],
+    [
+      "sampleIntervalMs",
+      12.5,
+      "sampleIntervalMs: expected a whole number of milliseconds, at least 10, got 12.5",
+    ],
     ["direction", "up", 'direction: expected "lower" or "higher", got "up"'],
     ["minEffect", -0.1, "minEffect: expected a number of at least 0 (0.02 means 2%), got -0.1"],
     ["maxRuns", 9, "maxRuns: expected a whole number of at least 10, got 9"],
@@ -122,7 +135,7 @@ test("candidate and item errors point at the exact entry", () => {
 
 test("unknown keys are rejected and all errors are collected", () => {
   expect(errorsOf({ ...minimal, maxruns: 5, direction: 1 })).toEqual([
-    "maxruns: unknown field, expected one of candidates, items, metric, direction, minEffect, maxRuns, alpha, timeoutFactor, seed, aaRepeats",
+    "maxruns: unknown field, expected one of candidates, items, metric, direction, minEffect, maxRuns, alpha, timeoutFactor, seed, aaRepeats, sampleIntervalMs",
     'direction: expected "lower" or "higher", got 1',
   ]);
 });
@@ -158,4 +171,16 @@ test("the hash ignores key order and written-out defaults but not real changes",
   expect(configHash(a)).toMatch(/^[0-9a-f]{64}$/);
   expect(configHash(parsed({ ...minimal, minEffect: 0.03 }))).not.toBe(configHash(a));
   expect(configHash(parsed({ ...minimal, seed: 1 }))).not.toBe(configHash(a));
+});
+
+test('the old metric name "wall-time" still reads as wallMs', () => {
+  const r = parseConfig({ ...minimal, metric: "wall-time" });
+  expect(r.ok && r.config.metric).toBe("wallMs");
+  const plain = parseConfig(minimal);
+  if (r.ok && plain.ok) expect(configHash(r.config)).toBe(configHash(plain.config));
+});
+
+test("cpuMs is accepted as a metric", () => {
+  const r = parseConfig({ ...minimal, metric: "cpuMs" });
+  expect(r.ok && r.config.metric).toBe("cpuMs");
 });

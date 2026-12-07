@@ -15,13 +15,14 @@ const config = (over: Partial<Config> = {}): Config => ({
     { name: "new", command: "new", args: [] },
   ],
   items: ["a", "b"],
-  metric: "wall-time",
+  metric: "wallMs",
   direction: "lower",
   minEffect: 0.02,
   maxRuns: 200,
   alpha: 0.05,
   timeoutFactor: 5,
   aaRepeats: 0,
+  sampleIntervalMs: 50,
   ...over,
 });
 
@@ -29,6 +30,7 @@ const config = (over: Partial<Config> = {}): Config => ({
 function fakeRunner(
   times: Record<string, (n: number) => number>,
   exitCodes: Record<string, number> = {},
+  extra: Record<string, (n: number) => Partial<SlotResult>> = {},
 ) {
   const calls: SlotCall[] = [];
   const runSlot = async (opts: SlotCall): Promise<SlotResult> => {
@@ -40,8 +42,12 @@ function fakeRunner(
       exitCode: exitCodes[cmd] ?? 0,
       timedOut: false,
       signal: null,
+      peakMemoryBytes: 1000,
+      cpuMs: 10,
+      cpuScope: "tree",
       stdoutPath: `/runs/${opts.slot}/stdout.txt`,
       stderrPath: `/runs/${opts.slot}/stderr.txt`,
+      ...extra[cmd]?.(n),
     };
   };
   return { calls, runSlot };
@@ -276,4 +282,77 @@ test("helpers: item substitution and relative gain", () => {
   ]);
   expect(relativeGain(100, 80, "lower")).toBeCloseTo(0.2);
   expect(relativeGain(100, 80, "higher")).toBeCloseTo(-0.2);
+});
+
+test("the memory metric picks the candidate that uses less memory, even when it is slower", async () => {
+  const { calls, runSlot } = fakeRunner(
+    { old: (n) => 100 + wobble(n), new: (n) => 150 + wobble(n) },
+    {},
+    {
+      old: (n) => ({ peakMemoryBytes: 1000 + wobble(n) }),
+      new: (n) => ({ peakMemoryBytes: 700 + wobble(n) }),
+    },
+  );
+  const o = await compare({
+    config: config({ metric: "peakMemoryBytes", sampleIntervalMs: 25 }),
+    seed: 4,
+    runSlot,
+    load: idle,
+    sleep: noSleep,
+  });
+  expect(o.category).toBe("win");
+  expect(o.metric).toBe("peakMemoryBytes");
+  expect(o.interval!.lower).toBeGreaterThan(0.2);
+  expect(o.runs.unknown).toBe(0);
+  expect(calls.every((c) => c.sampleIntervalMs === 25)).toBe(true);
+});
+
+test("runs with no memory reading are left out of the statistics and counted", async () => {
+  // Every third run of each candidate has no reading.
+  const memory = (base: number) => (n: number) => ({
+    peakMemoryBytes: n % 3 === 0 ? null : base + wobble(n),
+  });
+  const { runSlot } = fakeRunner(
+    { old: (n) => 100 + wobble(n), new: (n) => 100 + wobble(n) },
+    {},
+    { old: memory(1000), new: memory(700) },
+  );
+  const o = await compare({
+    config: config({ metric: "peakMemoryBytes" }),
+    seed: 5,
+    runSlot,
+    load: idle,
+    sleep: noSleep,
+  });
+  expect(o.category).toBe("win");
+  expect(o.runs.unknown).toBeGreaterThan(0);
+});
+
+test("the candidate's own CPU time reaches the busy guard", async () => {
+  // Three snapshots per slot (before gap, start, end); 90% busy only while a run is going.
+  let i = 0;
+  let busyMs = 0;
+  const busyDuringRuns: LoadSource = {
+    snapshot: () => {
+      if (i++ % 3 === 2) busyMs += 900;
+      return { busyMs, totalMs: i * 1000 };
+    },
+  };
+  const own = (cpuMs: number | null) =>
+    compare({
+      config: config({ maxRuns: 20 }),
+      seed: 6,
+      ...fakeRunner(
+        { old: (n) => 100 + wobble(n), new: (n) => 80 + wobble(n) },
+        {},
+        { old: () => ({ cpuMs }), new: () => ({ cpuMs }) },
+      ),
+      load: busyDuringRuns,
+      sleep: noSleep,
+    });
+  // All of the busy time is the candidate itself, so nothing is re-done.
+  expect((await own(900)).runs.redone).toBe(0);
+  i = 0;
+  busyMs = 0;
+  expect((await own(null)).runs.redone).toBeGreaterThan(0);
 });

@@ -2,14 +2,16 @@
 // If the same thing can't match itself, the machine is too noisy for a verdict.
 import { pairedBootstrap, type ByItem } from "../core/stats.ts";
 import { noiseFromAA } from "../core/verdict.ts";
-import type { SlotResult } from "./command.ts";
+import { metricValue, type Metric, type SlotResult } from "./command.ts";
 import { runSlots, type KeptResult, type LoopOptions, type SlotRun } from "./loop.ts";
 import { buildSchedule, type Slot } from "./schedule.ts";
 
-type Timing = Pick<SlotResult, "wallMs" | "exitCode" | "timedOut" | "signal">;
+type Timing = Pick<SlotResult, "wallMs" | "exitCode" | "timedOut" | "signal"> &
+  Partial<Pick<SlotResult, Metric>>;
 
-// disturbed: runs taken while the machine was busy; dropped: slots given up on after every re-run was busy.
-type BusyCounts = { disturbed: number; dropped: number };
+// disturbed: runs taken while the machine was busy; dropped: slots given up on after every re-run was busy;
+// unknown: good runs left out because the metric had no reading.
+type BusyCounts = { disturbed: number; dropped: number; unknown: number };
 
 export type NoiseCheck =
   | ({ ok: true; noise: number } & BusyCounts)
@@ -21,6 +23,8 @@ export type NoiseCheckArgs<R extends Timing = Timing> = LoopOptions & {
   repeats: number;
   warmupRepeats?: number;
   seed: number;
+  // What is compared; wall time unless set.
+  metric?: Metric;
   // Runs the baseline for the slot's item; slot.candidate is only the "A" or "B" label.
   runOne: (slot: Slot, baseline: string) => Promise<SlotRun<R>>;
   onKept?: (kept: KeptResult<R>) => void;
@@ -35,6 +39,7 @@ export async function checkNoise<R extends Timing>({
   repeats,
   warmupRepeats = 0,
   seed,
+  metric = "wallMs",
   runOne,
   ...loop
 }: NoiseCheckArgs<R>): Promise<NoiseCheck> {
@@ -45,13 +50,16 @@ export async function checkNoise<R extends Timing>({
     runOne: (slot) => runOne(slot, baseline),
   });
   const sides: Record<"A" | "B", Record<string, number[]>> = { A: {}, B: {} };
+  let unknown = 0;
   for (const { slot, result } of results) {
     if (slot.phase !== "measure" || !succeeded(result)) continue;
-    (sides[slot.candidate as "A" | "B"][slot.item] ??= []).push(result.wallMs);
+    const value = metricValue(result, metric);
+    if (value === null) unknown++;
+    else (sides[slot.candidate as "A" | "B"][slot.item] ??= []).push(value);
   }
   const ci = pairedBootstrap(sides.A as ByItem, sides.B as ByItem, { seed });
   const aa = noiseFromAA(ci);
-  const counts = { disturbed: disturbed.length, dropped: dropped.length };
+  const counts = { disturbed: disturbed.length, dropped: dropped.length, unknown };
   if (aa.passed && aa.noise !== undefined) return { ok: true, noise: aa.noise, ...counts };
   const reason =
     dropped.length > 0
