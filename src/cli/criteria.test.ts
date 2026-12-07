@@ -153,3 +153,26 @@ test("a history line with an unparseable date is skipped and does not hide newer
   expect(card(result.text, "speed")).toContain("    Now: valid verdict (measured 2026-12-04)");
   expect(result.text).not.toContain("bad date verdict");
 });
+
+test("a drafted entry without why says so and carries the needs-reason flag", () => {
+  const root = tempDir();
+  writeFileSync(
+    join(root, "draft.json"),
+    JSON.stringify({
+      baseline: { speed: { needsReason: true, note: "docs/PERF.md has timings" } },
+      criteria: [
+        { id: "script-lint", what: "Lint", priority: "should", needsReason: true, note: "a\n- b" },
+      ],
+    }),
+  );
+  const result = executeCriteria({ path: "draft.json", cwd: root, root });
+  expect(card(result.ok ? result.text : "", "script-lint")).toContain("    Note: a\n      - b");
+  if (!result.ok) throw new Error(result.errors.join("; "));
+  const lint = card(result.text, "script-lint");
+  expect(lint).toContain("    Why: not given yet");
+  expect(lint).toContain(
+    "    Flags: needs reason (say why it matters here, then remove needsReason); wish (no check measures it yet)",
+  );
+  expect(card(result.text, "speed")).toContain("    Note: docs/PERF.md has timings");
+  expect(result.text).toContain("2 needs reason");
+});

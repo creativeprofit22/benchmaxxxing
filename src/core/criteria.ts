@@ -17,7 +17,8 @@ export type LooksLike = { rust: string; typescript: string; python: string };
 export type Criterion = {
   id: string;
   what: string;
-  why: string;
+  // Missing only while needsReason is true: a drafted entry nobody has explained yet.
+  why?: string;
   priority: Priority;
   group: Group;
   check?: Check;
@@ -29,13 +30,23 @@ export type Criterion = {
   applies: boolean;
   reason?: string;
   note?: string;
+  needsReason?: boolean;
 };
 
 // What a project may change on a baseline criterion.
 export type Override = Partial<
   Pick<
     Criterion,
-    "check" | "target" | "targetSource" | "priority" | "why" | "current" | "applies" | "reason"
+    | "check"
+    | "target"
+    | "targetSource"
+    | "priority"
+    | "why"
+    | "current"
+    | "applies"
+    | "reason"
+    | "note"
+    | "needsReason"
   >
 >;
 
@@ -45,7 +56,7 @@ export type Profile = {
   criteria: Criterion[];
 };
 
-export type Flag = "wish" | "unsourced target";
+export type Flag = "needs reason" | "wish" | "unsourced target";
 
 const PROFILE_FIELDS = ["agentNative", "baseline", "criteria"];
 const OVERRIDE_FIELDS = [
@@ -57,6 +68,8 @@ const OVERRIDE_FIELDS = [
   "current",
   "applies",
   "reason",
+  "note",
+  "needsReason",
 ];
 const CRITERION_FIELDS = [
   "id",
@@ -73,6 +86,7 @@ const CRITERION_FIELDS = [
   "applies",
   "reason",
   "note",
+  "needsReason",
 ];
 const ID = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 
@@ -184,6 +198,14 @@ function parseShared(errors: Errors, f: string, raw: Record<string, unknown>): O
     if (isText(raw.reason)) out.reason = raw.reason;
     else bad(errors, `${f}.reason`, "a non-empty string", raw.reason);
   }
+  if (raw.note !== undefined) {
+    if (isText(raw.note)) out.note = raw.note;
+    else bad(errors, `${f}.note`, "a non-empty string", raw.note);
+  }
+  if (raw.needsReason !== undefined) {
+    if (typeof raw.needsReason === "boolean") out.needsReason = raw.needsReason;
+    else bad(errors, `${f}.needsReason`, "true or false", raw.needsReason);
+  }
   if (out.applies === false && out.reason === undefined && raw.reason === undefined) {
     errors.push(`${f}.reason: required when applies is false; say why it does not apply`);
   }
@@ -201,7 +223,8 @@ function parseCriterion(errors: Errors, f: string, raw: unknown): Criterion | un
     bad(errors, `${f}.id`, 'a kebab-case id like "cold-start"', raw.id);
   }
   if (!isText(raw.what)) bad(errors, `${f}.what`, "a non-empty string", raw.what);
-  if (raw.why === undefined) bad(errors, `${f}.why`, "a non-empty string", raw.why);
+  if (raw.why === undefined && raw.needsReason !== true)
+    bad(errors, `${f}.why`, "a non-empty string", raw.why);
   if (raw.priority === undefined) bad(errors, `${f}.priority`, quoted(PRIORITIES), raw.priority);
   const shared = parseShared(errors, f, raw);
   let group: Group = "project";
@@ -209,7 +232,7 @@ function parseCriterion(errors: Errors, f: string, raw: unknown): Criterion | un
     if (GROUPS.includes(raw.group as Group)) group = raw.group as Group;
     else bad(errors, `${f}.group`, quoted(GROUPS), raw.group);
   }
-  for (const k of ["how", "note"] as const) {
+  for (const k of ["how"] as const) {
     if (raw[k] !== undefined && !isText(raw[k]))
       bad(errors, `${f}.${k}`, "a non-empty string", raw[k]);
   }
@@ -221,11 +244,11 @@ function parseCriterion(errors: Errors, f: string, raw: unknown): Criterion | un
   const c: Criterion = {
     id: raw.id as string,
     what: raw.what as string,
-    why: shared.why!,
     priority: shared.priority!,
     group,
     applies: shared.applies ?? true,
   };
+  if (shared.why) c.why = shared.why;
   if (shared.check) c.check = shared.check;
   if (shared.target) c.target = shared.target;
   if (shared.targetSource) c.targetSource = shared.targetSource;
@@ -233,7 +256,8 @@ function parseCriterion(errors: Errors, f: string, raw: unknown): Criterion | un
   if (raw.how !== undefined) c.how = raw.how as string;
   if (looksLike) c.looksLike = looksLike;
   if (shared.reason) c.reason = shared.reason;
-  if (raw.note !== undefined) c.note = raw.note as string;
+  if (shared.note) c.note = shared.note;
+  if (shared.needsReason !== undefined) c.needsReason = shared.needsReason;
   return c;
 }
 
@@ -321,6 +345,7 @@ export function buildCriteria(baseline: readonly Criterion[], profile: Profile):
 export function flagsFor(c: Criterion): Flag[] {
   if (!c.applies) return [];
   const flags: Flag[] = [];
+  if (c.needsReason) flags.push("needs reason");
   if (c.check === undefined) flags.push("wish");
   if (c.target !== undefined && c.targetSource === undefined) flags.push("unsourced target");
   return flags;

@@ -9,6 +9,7 @@ import {
   parseProfile,
   PRIORITIES,
   type Criterion,
+  type Flag,
   type TargetSource,
 } from "../core/criteria.ts";
 import { configHash, loadConfig } from "./config.ts";
@@ -99,6 +100,12 @@ const SOURCE_WORDS: Record<TargetSource["kind"], string> = {
   standard: "standard",
 };
 
+const FLAG_WORDS: Record<Flag, string> = {
+  "needs reason": "needs reason (say why it matters here, then remove needsReason)",
+  wish: "wish (no check measures it yet)",
+  "unsourced target": "unsourced target (say where the target comes from)",
+};
+
 const indent = (text: string, pad: string): string => text.split(/\r?\n/).join(`\n${pad}`);
 
 function now(card: Card): string {
@@ -120,7 +127,7 @@ function formatCard(card: Card): string[] {
   const c = card.criterion;
   const pad = "      ";
   const lines = [`  ${c.id} (${c.group})`, `    ${indent(c.what, pad)}`];
-  lines.push(`    Why: ${c.why}`);
+  lines.push(`    Why: ${c.why ?? "not given yet"}`);
   if (c.check === undefined) lines.push("    Measured by: nothing yet");
   else if ("config" in c.check) lines.push(`    Measured by: bench run ${c.check.config}`);
   else lines.push(`    Measured by: ${c.check.command}`);
@@ -141,12 +148,8 @@ function formatCard(card: Card): string[] {
     lines.push(`      TypeScript: ${c.looksLike.typescript}`);
     lines.push(`      Python: ${c.looksLike.python}`);
   }
-  if (c.note) lines.push(`    Note: ${c.note}`);
-  const flags: string[] = flagsFor(c).map((f) =>
-    f === "wish"
-      ? "wish (no check measures it yet)"
-      : "unsourced target (say where the target comes from)",
-  );
+  if (c.note) lines.push(`    Note: ${indent(c.note, pad)}`);
+  const flags: string[] = flagsFor(c).map((f) => FLAG_WORDS[f]);
   if (card.checkProblem) flags.push(`check config cannot be loaded: ${card.checkProblem}`);
   if (flags.length > 0) lines.push(`    Flags: ${flags.join("; ")}`);
   return lines;

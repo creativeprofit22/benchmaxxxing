@@ -75,7 +75,7 @@ test("validation names each bad field", () => {
     'agentNative: expected true or false, got "yes"',
     'baseline.nope: not a baseline criterion; add it under "criteria" instead',
     'baseline.agent-actions: agent-native criteria are off; set "agentNative": true to use it',
-    "baseline.speed.colour: unknown field, expected one of check, target, targetSource, priority, why, current, applies, reason",
+    "baseline.speed.colour: unknown field, expected one of check, target, targetSource, priority, why, current, applies, reason, note, needsReason",
     'baseline.speed.priority: expected "must", "should", "nice", got "urgent"',
     'baseline.speed.check: expected an object like {"config": "bench/speed.json"} or {"command": "bench fresh"}, got {"script":"x"}',
     "baseline.footprint.reason: required when applies is false; say why it does not apply",
@@ -158,4 +158,32 @@ test("the baseline covers ISO/IEC 25010, architecture and up-to-date, with no ev
     command: "bench fresh",
   });
   expect(AGENT_NATIVE_CRITERIA.every((c) => c.group === "agent-native")).toBe(true);
+});
+
+test("needsReason lets a drafted criterion skip why, and flags it until removed", () => {
+  const { profile, errors } = parse({
+    baseline: { speed: { needsReason: true, note: "docs/PERF.md has timings" } },
+    criteria: [{ id: "script-lint", what: "Lint", priority: "should", needsReason: true }],
+  });
+  expect(errors).toEqual([]);
+  const all = buildCriteria(ALL_BASELINE, profile);
+  const speed = all.find((c) => c.id === "speed")!;
+  expect(speed.note).toBe("docs/PERF.md has timings");
+  expect(flagsFor(speed)[0]).toBe("needs reason");
+  const lint = all.at(-1)!;
+  expect(lint.why).toBeUndefined();
+  expect(flagsFor(lint)).toEqual(["needs reason", "wish"]);
+  const done = parse({ criteria: [{ ...own, needsReason: false, check: { command: "x" } }] });
+  expect(done.errors).toEqual([]);
+  expect(flagsFor(buildCriteria([], done.profile)[0]!)).toEqual([]);
+  expect(
+    parse({
+      baseline: { speed: { needsReason: "yes", note: "" } },
+      criteria: [{ id: "a", what: "w", priority: "nice", needsReason: false }],
+    }).errors,
+  ).toEqual([
+    'baseline.speed.note: expected a non-empty string, got ""',
+    'baseline.speed.needsReason: expected true or false, got "yes"',
+    "criteria[0].why: expected a non-empty string, got nothing",
+  ]);
 });
