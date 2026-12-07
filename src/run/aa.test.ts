@@ -71,6 +71,7 @@ test("no successful runs is also too noisy", async () => {
   expect(out).toEqual({
     ok: false,
     verdict: "machine too noisy: A/A run produced no interval. Close heavy programs and try again.",
+    reason: "A/A run produced no interval",
     disturbed: 0,
     dropped: 0,
     unknown: 0,
@@ -120,6 +121,7 @@ test("an always-busy machine reports how many runs were dropped", async () => {
   // 2 sides x 3 items x 6 repeats = 36 slots, each tried twice and then dropped.
   expect(out).toEqual({
     ok: false,
+    reason: "36 run(s) dropped because the machine stayed busy",
     verdict:
       "machine too noisy: 36 run(s) dropped because the machine stayed busy. Close heavy programs and try again.",
     disturbed: 72,

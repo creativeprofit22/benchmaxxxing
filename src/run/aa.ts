@@ -15,7 +15,7 @@ type BusyCounts = { disturbed: number; dropped: number; unknown: number; tooSmal
 
 export type NoiseCheck =
   | ({ ok: true; noise: number } & BusyCounts)
-  | ({ ok: false; verdict: string } & BusyCounts);
+  | ({ ok: false; verdict: string; reason: string } & BusyCounts);
 
 export type NoiseCheckArgs<R extends Timing = Timing> = LoopOptions & {
   baseline: string;
@@ -70,6 +70,7 @@ export async function checkNoise<R extends Timing>({
   return {
     ok: false,
     verdict: `machine too noisy: ${reason}. Close heavy programs and try again.`,
+    reason,
     ...counts,
   };
 }
@@ -80,7 +81,7 @@ export async function compareAfterAA<T, R extends Timing = Timing>({
   ...args
 }: NoiseCheckArgs<R> & { compare: (noise: number) => Promise<T> }): Promise<
   | ({ ok: true; noise: number; result: T } & BusyCounts)
-  | ({ ok: false; verdict: string } & BusyCounts)
+  | ({ ok: false; verdict: string; reason: string } & BusyCounts)
 > {
   const aa = await checkNoise(args);
   if (!aa.ok) return aa;
