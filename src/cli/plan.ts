@@ -1,8 +1,10 @@
-// `bench plan`: a short pilot measures how much each candidate's runs vary and suggests a maxRuns
-// for the config's minEffect. It never writes the config or the history.
-import { detectableEffect, pooledCv, runsForCv } from "../core/plan.ts";
+// `bench plan`: a short pilot measures how much the paired A-vs-B differences vary and suggests the
+// maxRuns bench run's stopping rule needs for the config's minEffect. It never writes the config
+// or the history.
+import { pooledCv, sequentialDetectable, sequentialRunsFor } from "../core/plan.ts";
 import { seedFrom } from "../core/rng.ts";
-import { zForLevel } from "../core/stats.ts";
+import { SEQUENTIAL_DEFAULTS } from "../core/sequential.ts";
+import { stddev } from "../core/stats.ts";
 import { checkNoise } from "../run/aa.ts";
 import {
   metricReading,
@@ -15,7 +17,7 @@ import type { LoadSource } from "../run/load.ts";
 import { runSlots, type KeptResult, type SlotRun } from "../run/loop.ts";
 import { withRun } from "../run/retention.ts";
 import { buildSchedule } from "../run/schedule.ts";
-import { commandFor, describeFailure, succeeded, WARMUP_REPEATS } from "./compare.ts";
+import { commandFor, describeFailure, relativeGain, succeeded, WARMUP_REPEATS } from "./compare.ts";
 import type { Candidate, Config } from "./config.ts";
 import { count, percent } from "./explain.ts";
 import { logCleanup, newRunId } from "./run.ts";
@@ -39,6 +41,8 @@ export type PilotOptions = {
 export type PilotData = {
   // Candidate name -> item -> metric values of the good measured runs.
   values: Record<string, Record<string, number[]>>;
+  // Paired relative differences (same repeat and item on both sides), as bench run computes them.
+  diffs: number[];
   // Same-vs-same noise from the A/A check; 0 when aaRepeats is 0.
   noise: number;
   redone: number;
@@ -145,21 +149,36 @@ export async function runPilot(opts: PilotOptions): Promise<Pilot> {
   redone += out.disturbed.length;
 
   const values: PilotData["values"] = { [A.name]: {}, [B.name]: {} };
+  const halves = new Map<string, { a?: number; b?: number }>();
+  const diffs: number[] = [];
   for (const { slot, result } of out.results) {
     if (slot.phase !== "measure") continue;
     const value = metricReading(result, config.metric);
     if (value === "missing") unknown++;
     else if (value === "too-small") tooSmall++;
-    else (values[slot.candidate]![slot.item] ??= []).push(value);
+    else {
+      (values[slot.candidate]![slot.item] ??= []).push(value);
+      const key = `${slot.repeat}\u0000${slot.item}`;
+      const half = halves.get(key) ?? {};
+      if (slot.candidate === A.name) half.a = value;
+      else half.b = value;
+      halves.set(key, half);
+      if (half.a !== undefined && half.b !== undefined) {
+        diffs.push(relativeGain(half.a, half.b, config.direction));
+        halves.delete(key);
+      }
+    }
   }
-  return { kind: "ok", values, noise, redone, unknown, tooSmall };
+  return { kind: "ok", values, diffs, noise, redone, unknown, tooSmall };
 }
 
 const runsText = (n: number) => `${count(n)} run${n === 1 ? "" : "s"}`;
 
 // Pure: turns pilot data into plain-words advice; ok is false when no spread could be measured.
+// Sizing follows bench run's stopping rule (decideStop's confidence sequence on paired differences).
 export function advise(pilot: PilotData, config: Config): { ok: boolean; text: string } {
-  const z = zForLevel(1 - config.alpha);
+  const { tuning } = SEQUENTIAL_DEFAULTS;
+  const alpha = config.alpha;
   const target = Math.max(config.minEffect, pilot.noise);
   const names = config.candidates.map((c) => c.name);
   const sizes = names.map((name) =>
@@ -167,7 +186,7 @@ export function advise(pilot: PilotData, config: Config): { ok: boolean; text: s
   );
   const lines = [
     `Pilot: ${sizes.map((n, i) => `${runsText(n)} of ${names[i]}`).join(" and ")}. ` +
-      `Spread is how much one candidate's runs vary, as a share of their average.`,
+      `Spread is how much runs vary, as a share of their average.`,
   ];
   if (pilot.noise > config.minEffect) {
     lines.push(
@@ -176,47 +195,50 @@ export function advise(pilot: PilotData, config: Config): { ok: boolean; text: s
     );
   }
 
-  const per = names.map((name) => {
+  for (const name of names) {
     const cv = pooledCv(pilot.values[name] ?? {});
-    const runs = cv === undefined ? undefined : runsForCv(cv, { z, relativeError: target });
-    return { name, cv, runs };
-  });
-  let ok = true;
-  for (const { name, cv, runs } of per) {
-    if (cv === undefined) {
-      ok = false;
-      lines.push(`- ${name}: spread unknown (too few good runs with a reading on any item).`);
-      continue;
-    }
-    const need =
-      runs === undefined
-        ? ""
-        : ` Seeing a ${percent(target)}% difference takes about ${runsText(runs)};`;
     lines.push(
-      `- ${name}: spread ${percent(cv)}%.${need} with maxRuns ${count(config.maxRuns)} it can see ` +
-        `differences down to ${percent(detectableEffect(cv, config.maxRuns, z))}%.`,
+      cv === undefined
+        ? `- ${name}: spread unknown (too few good runs with a reading on any item).`
+        : `- ${name}: spread ${percent(cv)}%.`,
     );
   }
-  if (!ok) {
-    lines.push("No run count suggested: check that both candidates run and produce the metric.");
-    return { ok, text: lines.join("\n") };
+  const sd = stddev(pilot.diffs);
+  if (sd === undefined || !Number.isFinite(sd)) {
+    lines.push(
+      `- ${names[0]} vs ${names[1]}: spread unknown (fewer than 2 runs measured on both sides).`,
+      "No run count suggested: check that both candidates run and produce the metric.",
+    );
+    return { ok: false, text: lines.join("\n") };
   }
-  if (target === 0) {
+  const runs = sequentialRunsFor(sd, target, alpha, tuning);
+  const need =
+    runs === undefined
+      ? ""
+      : ` Seeing a ${percent(target)}% difference takes up to ${runsText(runs)};`;
+  lines.push(
+    `- ${names[0]} vs ${names[1]} (what bench run decides on): the run-by-run difference varies by ` +
+      `${percent(sd)}% over ${count(pilot.diffs.length)} pairs.${need} with maxRuns ` +
+      `${count(config.maxRuns)} it can see differences down to ` +
+      `${percent(sequentialDetectable(sd, config.maxRuns, alpha, tuning))}%.`,
+  );
+  if (target === 0 || runs === undefined) {
     lines.push(
       "minEffect is 0, so no run count is ever enough to rule out every difference; " +
         "set minEffect to the smallest difference you care about to get a suggestion.",
     );
-    return { ok, text: lines.join("\n") };
+    return { ok: true, text: lines.join("\n") };
   }
-  const noisiest = per.reduce((a, b) => (b.runs! > a.runs! ? b : a));
-  const suggested = Math.max(MIN_MAX_RUNS, noisiest.runs!);
+  const suggested = Math.max(MIN_MAX_RUNS, runs);
   lines.push(
     `Put this in your config: "maxRuns": ${suggested}`,
-    `Why: ${noisiest.name} varies the most (spread ${percent(noisiest.cv!)}%), and telling a ` +
-      `${percent(target)}% difference apart from that takes about ${runsText(noisiest.runs!)}. ` +
-      `This is an upper estimate: bench run stops as soon as the answer is clear, usually sooner.`,
+    `Why: bench run judges the paired difference between ${names[0]} and ${names[1]}, which varies by ` +
+      `${percent(sd)}%; its stopping rule needs about ${runsText(runs)} to narrow the range to ` +
+      `±${percent(target)}%. This is an upper estimate when the true difference is near zero or clear-cut: ` +
+      `bench run stops as soon as the answer is clear, usually sooner. A true difference close to ` +
+      `half of ${percent(target)}% can still reach the limit.`,
   );
-  return { ok, text: lines.join("\n") };
+  return { ok: true, text: lines.join("\n") };
 }
 
 export function explainPilot(pilot: Pilot, config: Config): { ok: boolean; text: string } {

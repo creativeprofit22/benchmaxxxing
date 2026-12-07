@@ -2,8 +2,9 @@ import { afterEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { detectableEffect, pooledCv, runsForCv } from "../core/plan.ts";
-import { zForLevel } from "../core/stats.ts";
+import { pooledCv, sequentialDetectable, sequentialRunsFor } from "../core/plan.ts";
+import { SEQUENTIAL_DEFAULTS } from "../core/sequential.ts";
+import { stddev } from "../core/stats.ts";
 import type { RunSlotOptions, SlotResult } from "../run/command.ts";
 import type { LoadSource } from "../run/load.ts";
 import { runsDir } from "../run/retention.ts";
@@ -33,46 +34,47 @@ function config(over: Record<string, unknown> = {}): Config {
   return parsed.config;
 }
 
-const z = zForLevel(0.95);
+const { alpha, tuning } = SEQUENTIAL_DEFAULTS;
 // A barely varies; B varies more, and its items sit far apart (which must not count as spread).
 const pilot: PilotData = {
   values: {
     A: { one: [99, 101, 99, 101], two: [199, 201, 199, 201] },
     B: { one: [90, 110, 90, 110], two: [900, 1100, 900, 1100] },
   },
+  diffs: [0.09, -0.1, 0.11, -0.09, 0.1, -0.11, 0.08, -0.08],
   noise: 0.005,
   redone: 0,
   unknown: 0,
   tooSmall: 0,
 };
+const sd = stddev(pilot.diffs)!;
 
-test("advice names spread, runs needed, detectable size and the line to paste", () => {
-  const cvB = pooledCv(pilot.values.B!)!;
-  const needB = runsForCv(cvB, { z, relativeError: 0.02 })!;
+test("advice sizes maxRuns by bench run's stopping rule on the paired differences", () => {
+  const need = sequentialRunsFor(sd, 0.02, alpha, tuning)!;
   const { ok, text } = advise(pilot, config());
   expect(ok).toBe(true);
   expect(text).toContain("Pilot: 8 runs of A and 8 runs of B.");
+  expect(text).toContain(`- A: spread ${percent(pooledCv(pilot.values.A!)!)}%.`);
+  expect(text).toContain(`- B: spread ${percent(pooledCv(pilot.values.B!)!)}%.`);
   expect(text).toContain(
-    `- B: spread ${percent(cvB)}%. Seeing a 2% difference takes about ${needB} runs; with maxRuns 1,000 it can see differences down to ${percent(detectableEffect(cvB, 1000, z))}%.`,
+    `- A vs B (what bench run decides on): the run-by-run difference varies by ${percent(sd)}% over 8 pairs. Seeing a 2% difference takes up to ${need} runs; with maxRuns 1,000 it can see differences down to ${percent(sequentialDetectable(sd, 1000, alpha, tuning))}%.`,
   );
-  expect(text).toContain(`Put this in your config: "maxRuns": ${needB}`);
-  expect(text).toContain("Why: B varies the most");
-  expect(text).toContain(
-    "This is an upper estimate: bench run stops as soon as the answer is clear",
-  );
+  expect(text).toContain(`Put this in your config: "maxRuns": ${need}`);
+  // The suggestion actually narrows bench run's range to the target.
+  expect(sequentialDetectable(sd, need, alpha, tuning)).toBeLessThanOrEqual(0.02);
+  expect(text).toContain("bench run stops as soon as the answer is clear");
   expect(text).not.toContain("same-vs-same");
 });
 
 test("a quiet pair is still asked for at least the config minimum of 10 runs", () => {
-  const quiet = { ...pilot, values: { A: pilot.values.A!, B: pilot.values.A! } };
+  const quiet = { ...pilot, diffs: [0, 0, 0, 0] };
   expect(advise(quiet, config()).text).toContain('"maxRuns": 10\n');
 });
 
 test("A/A noise above minEffect raises the target", () => {
-  const cvB = pooledCv(pilot.values.B!)!;
   const { text } = advise({ ...pilot, noise: 0.04 }, config());
   expect(text).toContain("measured 4% noise, more than minEffect (2%), so the advice aims at 4%");
-  expect(text).toContain(`"maxRuns": ${runsForCv(cvB, { z, relativeError: 0.04 })}`);
+  expect(text).toContain(`"maxRuns": ${sequentialRunsFor(sd, 0.04, alpha, tuning)}`);
 });
 
 test("minEffect 0 with no noise gives detectable sizes but no suggestion", () => {
@@ -84,7 +86,10 @@ test("minEffect 0 with no noise gives detectable sizes but no suggestion", () =>
 });
 
 test("no readings at all gives no suggestion and is not ok", () => {
-  const { ok, text } = advise({ ...pilot, values: { A: pilot.values.A!, B: {} } }, config());
+  const { ok, text } = advise(
+    { ...pilot, values: { A: pilot.values.A!, B: {} }, diffs: [] },
+    config(),
+  );
   expect(ok).toBe(false);
   expect(text).toContain("- B: spread unknown");
   expect(text).not.toContain('"maxRuns"');
@@ -135,6 +140,9 @@ test("the pilot measures each candidate the asked number of times after the A/A 
     Object.values(byItem).reduce((s, xs) => s + xs.length, 0),
   );
   expect(sizes).toEqual([6, 6]);
+  // Every measured repeat and item pairs up once: 3 repeats x 2 items.
+  expect(out.diffs).toHaveLength(6);
+  for (const d of out.diffs) expect(d).toBeGreaterThan(0.2);
   expect(out.noise).toBeGreaterThan(0);
   // A/A: 2 sides x 2 items x (3 + 1 warm-up); pilot: 2 candidates x 2 items x (3 + 1 warm-up).
   expect(calls.filter((c) => c.slot.startsWith("aa-"))).toHaveLength(16);

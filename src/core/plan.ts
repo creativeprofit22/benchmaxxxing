@@ -1,8 +1,7 @@
-// Pilot sizing, ported from the bench kit's pilotRepetitions: n = ceil((z·CV / e)²), without its
-// 30-run cap, plus the inverse: the smallest relative difference n runs can detect.
+// Pilot sizing for bench run's stopping rule: how many paired runs the confidence sequence in
+// sequential.ts needs before its range is narrow enough, and how narrow it gets at a given count.
+import { sequentialHalfwidth, SEQUENTIAL_DEFAULTS } from "./sequential.ts";
 import { mean, stddev } from "./stats.ts";
-
-export type PilotRunsOptions = { z: number; relativeError: number; min?: number };
 
 // Coefficient of variation: spread as a share of the mean; undefined on fewer than 2 values or mean 0.
 export function cvOf(values: readonly number[]): number | undefined {
@@ -12,26 +11,36 @@ export function cvOf(values: readonly number[]): number | undefined {
   return s / Math.abs(m);
 }
 
-export function runsForCv(
-  cv: number,
-  { z, relativeError, min = 3 }: PilotRunsOptions,
+// The half-width bench run's range has after n paired runs whose differences vary by sd.
+export function sequentialDetectable(sd: number, n: number, alpha: number, tuning: number): number {
+  return sequentialHalfwidth(sd * sd, n, alpha, tuning);
+}
+
+// Smallest n (at least the stop rule's minRuns) whose half-width is within target.
+export function sequentialRunsFor(
+  sd: number,
+  target: number,
+  alpha: number,
+  tuning: number,
+  minRuns: number = SEQUENTIAL_DEFAULTS.minRuns,
 ): number | undefined {
-  if (!(relativeError > 0)) return undefined;
-  // Rounded first so float dust (49.000000000000004²) doesn't add a whole run.
-  const raw = Math.ceil(Number((((z * cv) / relativeError) ** 2).toFixed(9)));
-  return Math.max(min, raw);
-}
-
-export function pilotRuns(
-  values: readonly number[],
-  opts: PilotRunsOptions,
-): { cv: number | undefined; runs: number | undefined } {
-  const cv = cvOf(values);
-  return { cv, runs: cv === undefined ? undefined : runsForCv(cv, opts) };
-}
-
-export function detectableEffect(cv: number, n: number, z: number): number {
-  return (z * cv) / Math.sqrt(n);
+  if (!(target > 0) || !Number.isFinite(sd) || sd < 0) return undefined;
+  const fits = (n: number) => sequentialDetectable(sd, n, alpha, tuning) <= target;
+  if (fits(minRuns)) return minRuns;
+  let lo = minRuns;
+  let hi = minRuns * 2;
+  while (!fits(hi)) {
+    lo = hi;
+    hi *= 2;
+    if (hi > Number.MAX_SAFE_INTEGER) return undefined;
+  }
+  // Invariant: lo doesn't fit, hi does.
+  while (hi - lo > 1) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (fits(mid)) hi = mid;
+    else lo = mid;
+  }
+  return hi;
 }
 
 // Root-mean-square of each item's own CV, so items that simply differ in size don't count as noise.

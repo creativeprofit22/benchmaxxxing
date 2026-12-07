@@ -1,39 +1,47 @@
 import { expect, test } from "bun:test";
-import { cvOf, detectableEffect, pilotRuns, pooledCv, runsForCv } from "./plan.ts";
+import { cvOf, pooledCv, sequentialDetectable, sequentialRunsFor } from "./plan.ts";
+import { sequentialHalfwidth, SEQUENTIAL_DEFAULTS } from "./sequential.ts";
 
-const opts = { z: 1.96, relativeError: 0.02 };
+const { alpha, tuning, minRuns } = SEQUENTIAL_DEFAULTS;
 
-test("runs follow n = ceil((z·CV/e)²)", () => {
-  expect(runsForCv(0.1, opts)).toBe(97);
-  expect(runsForCv(0.05, { z: 1.96, relativeError: 0.05 })).toBe(4);
+test("sequentialRunsFor returns the first n whose half-width fits the target", () => {
+  for (const [sd, target] of [
+    [0.073, 0.02],
+    [0.1, 0.02],
+    [0.5, 0.02],
+    [0.03, 0.01],
+    [0.2, 0.05],
+  ] as const) {
+    const n = sequentialRunsFor(sd, target, alpha, tuning)!;
+    expect(n).toBeGreaterThan(minRuns);
+    expect(sequentialHalfwidth(sd * sd, n, alpha, tuning)).toBeLessThanOrEqual(target);
+    expect(sequentialHalfwidth(sd * sd, n - 1, alpha, tuning)).toBeGreaterThan(target);
+  }
 });
 
-test("there is no 30-run cap, only the minimum of 3", () => {
-  expect(runsForCv(0.5, opts)).toBe(2401);
-  expect(runsForCv(0.001, opts)).toBe(3);
-  expect(runsForCv(0.001, { ...opts, min: 1 })).toBe(1);
+test("the stopping rule needs more runs than the fixed-n formula would suggest", () => {
+  // CV 7.3% at 2%: the fixed formula ceil((1.96·0.073/0.02)²) says 52.
+  expect(sequentialDetectable(0.073, 52, alpha, tuning)).toBeGreaterThan(0.02);
+  expect(sequentialRunsFor(0.073, 0.02, alpha, tuning)!).toBeGreaterThan(52);
 });
 
-test("a zero target gives no suggestion", () => {
-  expect(runsForCv(0.1, { z: 1.96, relativeError: 0 })).toBeUndefined();
+test("a quiet difference still asks for minRuns, and a zero target gives no suggestion", () => {
+  expect(sequentialRunsFor(0, 0.02, alpha, tuning)).toBe(minRuns);
+  expect(sequentialRunsFor(0.001, 0.02, alpha, tuning)).toBe(minRuns);
+  expect(sequentialRunsFor(0.1, 0, alpha, tuning)).toBeUndefined();
+  expect(sequentialRunsFor(Number.NaN, 0.02, alpha, tuning)).toBeUndefined();
 });
 
-test("detectableEffect is the inverse of runsForCv", () => {
-  expect(detectableEffect(0.1, 97, 1.96)).toBeLessThanOrEqual(0.02);
-  expect(detectableEffect(0.1, 96, 1.96)).toBeGreaterThan(0.02);
-  expect(detectableEffect(0.5, 2401, 1.96)).toBeCloseTo(0.02, 12);
-});
-
-test("pilotRuns measures the CV from raw values", () => {
-  const values = [90, 110, 90, 110];
-  const cv = cvOf(values)!;
-  expect(pilotRuns(values, opts)).toEqual({ cv, runs: runsForCv(cv, opts) });
+test("sequentialDetectable is bench run's half-width", () => {
+  expect(sequentialDetectable(0.1, 200, alpha, tuning)).toBe(
+    sequentialHalfwidth(0.01, 200, alpha, tuning),
+  );
 });
 
 test("too little data or a mean of 0 gives undefined", () => {
-  expect(pilotRuns([], opts)).toEqual({ cv: undefined, runs: undefined });
-  expect(pilotRuns([5], opts)).toEqual({ cv: undefined, runs: undefined });
-  expect(pilotRuns([-1, 1], opts)).toEqual({ cv: undefined, runs: undefined });
+  expect(cvOf([])).toBeUndefined();
+  expect(cvOf([5])).toBeUndefined();
+  expect(cvOf([-1, 1])).toBeUndefined();
   expect(pooledCv({})).toBeUndefined();
   expect(pooledCv({ a: [1] })).toBeUndefined();
 });
