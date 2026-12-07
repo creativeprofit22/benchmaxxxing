@@ -59,6 +59,11 @@ type Run = SlotResult & { timeoutMs: number };
 
 const dropped = (n: number) => `${n} run(s) dropped because the machine stayed busy`;
 
+// Measured runs per candidate: whole rounds over the items, and at least 2 per item
+// because spread is measured within one item.
+export const pilotSize = (runs: number, items: number): number =>
+  Math.max(2, Math.ceil(runs / items)) * items;
+
 export async function runPilot(opts: PilotOptions): Promise<Pilot> {
   const { config, seed } = opts;
   const [A, B] = config.candidates;
@@ -136,8 +141,7 @@ export async function runPilot(opts: PilotOptions): Promise<Pilot> {
     slots: buildSchedule({
       candidates: [A.name, B.name],
       items: config.items,
-      // Spread is measured within one item, so each item needs at least 2 runs.
-      repeats: Math.max(2, Math.ceil(opts.runs / config.items.length)),
+      repeats: pilotSize(opts.runs, config.items.length) / config.items.length,
       warmupRepeats: WARMUP_REPEATS,
       seed,
     }),

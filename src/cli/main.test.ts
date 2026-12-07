@@ -7,6 +7,7 @@ import type { LoadSource } from "../run/load.ts";
 import { runsDir } from "../run/retention.ts";
 import { configHash, parseConfig } from "./config.ts";
 import { main, USAGE, type MainDeps } from "./main.ts";
+import { pilotSize } from "./plan.ts";
 import { HISTORY_FILE } from "./run.ts";
 
 const temps: string[] = [];
@@ -210,4 +211,22 @@ test("bench plan exits 1 when a candidate fails and 2 on bad --runs", async () =
     `bench: --runs only works with plan\n${USAGE}`,
     `bench: missing <config.json>\n${USAGE}`,
   ]);
+});
+
+test("bench plan rounds the pilot up to whole rounds over the items and says so", async () => {
+  const { err, deps } = setup({ ...goodConfig, items: ["a", "b", "c", "d"] });
+  const slots: string[] = [];
+  const code = await main(["plan", "bench.json", "--seed", "4"], {
+    ...deps,
+    slotRunner: (opts) => {
+      slots.push(String(opts.slot));
+      return fakeSlot(opts);
+    },
+  });
+  expect(code).toBe(0);
+  // 30 runs over 4 items -> 8 rounds = 32 measured runs, plus 1 warm-up round, per candidate.
+  expect(slots.filter((s) => !s.startsWith("aa-"))).toHaveLength(2 * 4 * 9);
+  expect(err[0]).toBe("bench: pilot of 32 runs each of A and B, seed 4");
+  expect(pilotSize(30, 4)).toBe(32);
+  expect(pilotSize(2, 5)).toBe(10);
 });

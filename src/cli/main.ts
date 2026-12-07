@@ -1,6 +1,6 @@
 // `bench run <config.json> [--seed N]`: checks the config, runs the comparison, prints the verdict.
 // `bench plan <config.json> [--runs N] [--seed N]`: a short pilot that suggests maxRuns.
-// Exit codes: 0 verdict or advice, 1 none (too noisy, a candidate failed), 2 usage or config error.
+// Exit codes: 0 verdict or advice, 1 none (too noisy, a candidate failed, or plan could measure no spread), 2 usage or config error.
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import type { RunSlotOptions, SlotResult } from "../run/command.ts";
@@ -8,7 +8,7 @@ import type { LoadSource } from "../run/load.ts";
 import { compare } from "./compare.ts";
 import { configHash, loadConfig } from "./config.ts";
 import { count, explain, VERDICT_CATEGORIES } from "./explain.ts";
-import { executePlan, PILOT_RUNS } from "./plan.ts";
+import { executePlan, PILOT_RUNS, pilotSize } from "./plan.ts";
 import { executeRun } from "./run.ts";
 
 export const USAGE = [
@@ -93,7 +93,9 @@ export async function main(argv: readonly string[], deps: MainDeps = {}): Promis
   const [A, B] = config.candidates;
   if (command === "plan") {
     const runs = runsText !== undefined ? Number(runsText) : PILOT_RUNS;
-    err(`bench: pilot of ${count(runs)} runs each of ${A.name} and ${B.name}, seed ${seed}`);
+    err(
+      `bench: pilot of ${count(pilotSize(runs, config.items.length))} runs each of ${A.name} and ${B.name}, seed ${seed}`,
+    );
     try {
       const advice = await executePlan({
         config,
