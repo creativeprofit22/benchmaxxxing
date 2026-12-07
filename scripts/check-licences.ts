@@ -9,7 +9,7 @@ export const ALLOWED = new Set([
   "BlueOak-1.0.0",
 ]);
 
-export type LockPackage = { key: string; name: string; platformOnly: boolean };
+export type LockPackage = { key: string; name: string; version: string; platformOnly: boolean };
 
 // bun.lock is JSON with trailing commas.
 export function parseLock(text: string): LockPackage[] {
@@ -25,6 +25,7 @@ export function parseLock(text: string): LockPackage[] {
     return {
       key,
       name: at > 0 ? id.slice(0, at) : id,
+      version: at > 0 ? id.slice(at + 1) : "",
       platformOnly: meta !== undefined && ("os" in meta || "cpu" in meta),
     };
   });
@@ -39,6 +40,16 @@ export function installPath(key: string): string {
     names.push(part.startsWith("@") && i + 1 < parts.length ? `${part}/${parts[++i]}` : part);
   }
   return names.map((n) => `node_modules/${n}`).join("/");
+}
+
+// A stale node_modules would otherwise report the licence of a version the lock no longer pins.
+export function versionProblem(
+  pkg: Pick<LockPackage, "name" | "version">,
+  manifest: Record<string, unknown>,
+): string | undefined {
+  if (manifest.version === pkg.version) return undefined;
+  const installed = typeof manifest.version === "string" ? manifest.version : "unknown version";
+  return `${pkg.name}: installed ${installed} but bun.lock pins ${pkg.version}, run bun install`;
 }
 
 export function licenceOf(pkg: Record<string, unknown>): string | undefined {
@@ -117,8 +128,14 @@ if (import.meta.main) {
       else problems.push(`${pkg.name}: not installed, run bun install`);
       continue;
     }
+    const json = (await manifest.json()) as Record<string, unknown>;
+    const mismatch = versionProblem(pkg, json);
+    if (mismatch) {
+      problems.push(mismatch);
+      continue;
+    }
     checked++;
-    const licence = licenceOf(await manifest.json());
+    const licence = licenceOf(json);
     if (licence === undefined) problems.push(`${pkg.name}: no licence`);
     else if (!isAllowed(licence)) problems.push(`${pkg.name}: licence ${licence} is not allowed`);
   }

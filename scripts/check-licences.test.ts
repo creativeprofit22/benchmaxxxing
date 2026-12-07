@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { installPath, isAllowed, licenceOf, parseLock } from "./check-licences.ts";
+import { installPath, isAllowed, licenceOf, parseLock, versionProblem } from "./check-licences.ts";
 
 describe("isAllowed", () => {
   test("allowlisted licences pass, others fail", () => {
@@ -62,9 +62,9 @@ describe("parseLock", () => {
 }`;
   test("reads trailing-comma JSON and names each package", () => {
     expect(parseLock(lock)).toEqual([
-      { key: "a", name: "a", platformOnly: false },
-      { key: "@s/bin-linux", name: "@s/bin-linux", platformOnly: true },
-      { key: "a/@s/c", name: "@s/c", platformOnly: false },
+      { key: "a", name: "a", version: "1.0.0", platformOnly: false },
+      { key: "@s/bin-linux", name: "@s/bin-linux", version: "1.0.0", platformOnly: true },
+      { key: "a/@s/c", name: "@s/c", version: "3.0.0", platformOnly: false },
     ]);
   });
   test("empty packages list", () => {
@@ -82,5 +82,16 @@ describe("installPath", () => {
       "node_modules/bun-types/node_modules/@types/node",
     );
     expect(installPath("@a/b/c")).toBe("node_modules/@a/b/node_modules/c");
+  });
+});
+
+describe("versionProblem", () => {
+  test("matching installed version is fine", () => {
+    expect(versionProblem({ name: "a", version: "1.0.0" }, { version: "1.0.0" })).toBeUndefined();
+  });
+  test("stale install is reported", () => {
+    expect(versionProblem({ name: "@s/c", version: "3.0.0" }, { version: "2.0.0" })).toBe(
+      "@s/c: installed 2.0.0 but bun.lock pins 3.0.0, run bun install",
+    );
   });
 });
