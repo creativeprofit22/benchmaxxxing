@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { runSlot } from "./command.ts";
+import { scanRuns } from "./retention.ts";
 
 let root: string;
 beforeEach(() => {
@@ -23,7 +24,7 @@ const alive = (pid: number): boolean => {
   }
 };
 
-test("records exit code and output files under <runsRoot>/<runId>/<slot>/", async () => {
+test("records exit code and output files under <root>/.gg/runs/<runId>/<slot>/", async () => {
   const r = await runSlot({
     cmd: node(
       `process.stdout.write("hello out"); process.stderr.write("hello err"); process.exit(3)`,
@@ -31,13 +32,13 @@ test("records exit code and output files under <runsRoot>/<runId>/<slot>/", asyn
     timeoutMs: 60_000,
     runId: "run-a",
     slot: 7,
-    runsRoot: root,
+    root,
   });
   expect(r.exitCode).toBe(3);
   expect(r.timedOut).toBe(false);
   expect(r.signal).toBeNull();
-  expect(relative(root, r.stdoutPath).replaceAll("\\", "/")).toBe("run-a/7/stdout.txt");
-  expect(relative(root, r.stderrPath).replaceAll("\\", "/")).toBe("run-a/7/stderr.txt");
+  expect(relative(root, r.stdoutPath).replaceAll("\\", "/")).toBe(".gg/runs/run-a/7/stdout.txt");
+  expect(relative(root, r.stderrPath).replaceAll("\\", "/")).toBe(".gg/runs/run-a/7/stderr.txt");
   expect(readFileSync(r.stdoutPath, "utf8")).toBe("hello out");
   expect(readFileSync(r.stderrPath, "utf8")).toBe("hello err");
 });
@@ -50,7 +51,7 @@ test("passes env and cwd to the child", async () => {
     timeoutMs: 60_000,
     runId: "run-b",
     slot: 0,
-    runsRoot: root,
+    root,
   });
   expect(r.exitCode).toBe(0);
   const [env, cwd] = readFileSync(r.stdoutPath, "utf8").split("|");
@@ -64,7 +65,7 @@ test("a missing executable gives exitCode null without throwing", async () => {
     timeoutMs: 60_000,
     runId: "run-c",
     slot: 0,
-    runsRoot: root,
+    root,
   });
   expect(r.exitCode).toBeNull();
   expect(r.timedOut).toBe(false);
@@ -77,7 +78,7 @@ test("a hanging child is recorded as a timeout, not a failure", async () => {
     timeoutMs: 500,
     runId: "run-d",
     slot: 0,
-    runsRoot: root,
+    root,
   });
   expect(r.timedOut).toBe(true);
   expect(r.exitCode).toBeNull();
@@ -92,7 +93,7 @@ test("on timeout the grandchild is killed too", async () => {
     timeoutMs: 15_000,
     runId: "run-e",
     slot: 0,
-    runsRoot: root,
+    root,
   });
   expect(r.timedOut).toBe(true);
   expect(existsSync(pidFile)).toBe(true);
@@ -111,7 +112,7 @@ test.skipIf(process.platform === "win32")(
       timeoutMs: 60_000,
       runId: "run-sig",
       slot: 0,
-      runsRoot: root,
+      root,
     });
     expect(r.signal).toBe("SIGTERM");
     expect(r.exitCode).toBeNull();
@@ -119,3 +120,16 @@ test.skipIf(process.platform === "win32")(
     expect(readFileSync(r.stderrPath, "utf8")).toContain("killed by signal SIGTERM");
   },
 );
+
+test("slot output lands where clean-up scans: <root>/.gg/runs/<runId>/<slot>/", async () => {
+  const r = await runSlot({
+    cmd: node(`process.stdout.write("x")`),
+    timeoutMs: 60_000,
+    runId: "run-shared",
+    slot: 2,
+    root,
+  });
+  expect(existsSync(join(root, ".gg", "runs", "run-shared", "2", "stdout.txt"))).toBe(true);
+  expect(r.stdoutPath).toBe(join(root, ".gg", "runs", "run-shared", "2", "stdout.txt"));
+  expect(scanRuns(root).map((run) => run.id)).toEqual(["run-shared"]);
+});

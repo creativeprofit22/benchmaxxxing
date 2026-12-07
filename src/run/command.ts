@@ -4,6 +4,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, closeSync, mkdirSync, openSync } from "node:fs";
 import { join } from "node:path";
 import { median } from "../core/stats.ts";
+import { runsDir } from "./retention.ts";
 
 export const DEFAULT_TIMEOUT_FACTOR = 5;
 export const DEFAULT_FIRST_RUN_CEILING_MS = 600_000;
@@ -46,7 +47,8 @@ export type RunSlotOptions = {
   timeoutMs: number;
   runId: string;
   slot: number | string;
-  runsRoot?: string;
+  // Project folder; output goes to <root>/.gg/runs/<runId>/<slot>/, where clean-up looks.
+  root?: string;
 };
 
 function killTree(pid: number): void {
@@ -70,7 +72,7 @@ export function runSlot(opts: RunSlotOptions): Promise<SlotResult> {
   if (file === undefined) throw new Error("runSlot needs a command");
   if (!(opts.timeoutMs > 0))
     throw new RangeError(`timeoutMs must be positive, got ${opts.timeoutMs}`);
-  const dir = join(opts.runsRoot ?? ".gg/runs", opts.runId, String(opts.slot));
+  const dir = join(runsDir(opts.root ?? process.cwd()), opts.runId, String(opts.slot));
   mkdirSync(dir, { recursive: true });
   const stdoutPath = join(dir, "stdout.txt");
   const stderrPath = join(dir, "stderr.txt");
