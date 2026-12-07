@@ -83,6 +83,7 @@ export function readHistory(root: string): HistoryLine[] {
       if (
         typeof v?.configHash === "string" &&
         typeof v.date === "string" &&
+        Number.isFinite(Date.parse(v.date)) &&
         typeof v.verdict?.text === "string"
       ) {
         lines.push(line);

@@ -142,3 +142,14 @@ test("with no criteria.json the baseline alone is shown; a bad profile returns i
     errors: ['baseline.nope: not a baseline criterion; add it under "criteria" instead'],
   });
 });
+
+test("a history line with an unparseable date is skipped and does not hide newer lines", () => {
+  const root = tempDir();
+  appendHistory(root, line(sampleHash, "not a date", "bad date verdict"));
+  appendHistory(root, line(sampleHash, "2026-12-04T10:00:00.000Z", "valid verdict"));
+  expect(readHistory(root).map((l) => l.verdict.text)).toEqual(["valid verdict"]);
+  const result = executeCriteria({ path: join(EXAMPLES, "criteria.sample.json"), cwd: root, root });
+  if (!result.ok) throw new Error(result.errors.join("; "));
+  expect(card(result.text, "speed")).toContain("    Now: valid verdict (measured 2026-12-04)");
+  expect(result.text).not.toContain("bad date verdict");
+});
