@@ -129,7 +129,10 @@ test("with no criteria.json the baseline alone is shown; a bad profile returns i
   const dir = tempDir();
   const result = executeCriteria({ cwd: dir, root: dir });
   expect(
-    result.ok && result.text.startsWith("No criteria.json here; showing the baseline only."),
+    result.ok &&
+      result.text.startsWith(
+        "No criteria.json or .gg/bench/criteria.json here; showing the baseline only.",
+      ),
   ).toBe(true);
   mkdirSync(join(dir, "p"));
   writeFileSync(join(dir, "p", "c.json"), "{ nope");
@@ -175,4 +178,17 @@ test("a drafted entry without why says so and carries the needs-reason flag", ()
   );
   expect(card(result.text, "speed")).toContain("    Note: docs/PERF.md has timings");
   expect(result.text).toContain("2 needs reason");
+});
+
+test("with no path and only .gg/bench/criteria.json, that file is used", () => {
+  const dir = tempDir();
+  mkdirSync(join(dir, ".gg", "bench"), { recursive: true });
+  writeFileSync(
+    join(dir, ".gg", "bench", "criteria.json"),
+    JSON.stringify({ baseline: { correctness: { note: "approved draft note" } } }),
+  );
+  const result = executeCriteria({ cwd: dir, root: dir });
+  if (!result.ok) throw new Error(result.errors.join("; "));
+  expect(result.text).toStartWith("Criteria from .gg/bench/criteria.json.");
+  expect(result.text).toContain("approved draft note");
 });

@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { executeCriteria } from "./criteria.ts";
@@ -57,4 +57,18 @@ test("an empty folder still gets the baseline draft", () => {
   expect(result.text).toContain("Wrote proj/.gg/bench/criteria.draft.json");
   expect(result.text).toContain("Found nothing beyond the baseline.");
   expect(existsSync(join(dir, ".gg", "bench", "criteria.draft.json"))).toBe(true);
+});
+
+test("an approved draft renamed in place is what bench criteria shows with no path", () => {
+  const dir = project({ "package.json": JSON.stringify({ scripts: { test: "bun test" } }) });
+  expect(executeDetect({ path: dir, label: "." }).ok).toBe(true);
+  renameSync(
+    join(dir, ".gg", "bench", "criteria.draft.json"),
+    join(dir, ".gg", "bench", "criteria.json"),
+  );
+  const cards = executeCriteria({ cwd: dir, root: dir });
+  if (!cards.ok) throw new Error(cards.errors.join("; "));
+  expect(cards.text).toStartWith("Criteria from .gg/bench/criteria.json.");
+  expect(cards.text).toContain('    Note: Found in package.json script "test".');
+  expect(cards.text).toContain("18 needs reason");
 });

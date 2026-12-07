@@ -2,6 +2,7 @@
 // with the latest measured value from .gg/history.jsonl.
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import { APPROVED_FILES } from "../connect/detect.ts";
 import { ALL_BASELINE, AGENT_NATIVE_CRITERIA } from "../core/baseline-criteria.ts";
 import {
   buildCriteria,
@@ -16,9 +17,14 @@ import { configHash, loadConfig } from "./config.ts";
 import { readHistory, type HistoryLine } from "./run.ts";
 
 export const DEFAULT_PROFILE = "criteria.json";
+// With no path: criteria.json in cwd first, then the approved detect draft.
+export const PROFILE_LOOKUP = [
+  DEFAULT_PROFILE,
+  ...APPROVED_FILES.filter((f) => f !== DEFAULT_PROFILE),
+];
 
 export type CriteriaOptions = {
-  // The profile file as typed; undefined means criteria.json in cwd, or the baseline alone.
+  // The profile file as typed; undefined means the first of PROFILE_LOOKUP in cwd, or the baseline alone.
   path?: string;
   cwd: string;
   // Folder holding .gg/history.jsonl.
@@ -38,12 +44,13 @@ export type Card = {
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
 export function executeCriteria(opts: CriteriaOptions): CriteriaResult {
-  const label = opts.path ?? DEFAULT_PROFILE;
+  const label =
+    opts.path ?? PROFILE_LOOKUP.find((f) => existsSync(resolve(opts.cwd, f))) ?? DEFAULT_PROFILE;
   const file = resolve(opts.cwd, label);
   let raw: unknown = {};
   let header: string;
   if (opts.path === undefined && !existsSync(file)) {
-    header = `No ${DEFAULT_PROFILE} here; showing the baseline only.`;
+    header = `No ${PROFILE_LOOKUP.join(" or ")} here; showing the baseline only.`;
   } else {
     let text: string;
     try {

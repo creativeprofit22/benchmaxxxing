@@ -330,7 +330,9 @@ test("bench criteria prints the cards and exits 0", async () => {
   });
   expect(code).toBe(0);
   expect(err).toEqual([]);
-  expect(out[0]).toStartWith("No criteria.json here; showing the baseline only.\n\nMUST\n");
+  expect(out[0]).toStartWith(
+    "No criteria.json or .gg/bench/criteria.json here; showing the baseline only.\n\nMUST\n",
+  );
 });
 
 test("bench criteria usage and profile errors exit 2", async () => {
