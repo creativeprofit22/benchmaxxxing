@@ -19,7 +19,7 @@ import { withRun } from "../run/retention.ts";
 import { buildSchedule } from "../run/schedule.ts";
 import { commandFor, describeFailure, relativeGain, succeeded, WARMUP_REPEATS } from "./compare.ts";
 import type { Candidate, Config } from "./config.ts";
-import { count, percent } from "./explain.ts";
+import { count, percent, runNotes } from "./explain.ts";
 import { logCleanup, newRunId } from "./run.ts";
 
 export const PILOT_RUNS = 30;
@@ -188,6 +188,8 @@ export function advise(pilot: PilotData, config: Config): { ok: boolean; text: s
     `Pilot: ${sizes.map((n, i) => `${runsText(n)} of ${names[i]}`).join(" and ")}. ` +
       `Spread is how much runs vary, as a share of their average.`,
   ];
+  const notes = runNotes(pilot, config.metric);
+  if (notes) lines.push(notes);
   if (pilot.noise > config.minEffect) {
     lines.push(
       `The same-vs-same check measured ${percent(pilot.noise)}% noise, more than minEffect ` +

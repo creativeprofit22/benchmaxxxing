@@ -109,18 +109,36 @@ export function explain(o: Outcome): string {
   const parts = [headline(o)];
   const verdict = VERDICT_CATEGORIES.includes(o.category);
   if (verdict) parts.push(`Stopped after ${count(o.runs.used)} of ${runs(o.runs.max)}.`);
-  if (o.runs.redone > 0) parts.push(`${runs(o.runs.redone)} re-done because the machine was busy.`);
+  if (o.runs.redone > 0) parts.push(redoneText(o.runs.redone));
   if (verdict && o.runs.dropped > 0) {
     parts.push(`${runs(o.runs.dropped)} skipped because the machine stayed busy.`);
   }
-  const what = o.metric === "wallMs" ? "time" : RESOURCE[o.metric];
-  if (o.runs.unknown > 0) {
-    const were = o.runs.unknown === 1 ? "was" : "were";
-    parts.push(`${runs(o.runs.unknown)} had no ${what} reading and ${were} left out.`);
+  parts.push(...leftOutText(o.runs, o.metric));
+  return parts.join(" ");
+}
+
+const redoneText = (n: number) => `${runs(n)} re-done because the machine was busy.`;
+
+function leftOutText(counts: Pick<RunCounts, "unknown" | "tooSmall">, metric: Metric): string[] {
+  const parts: string[] = [];
+  const what = metric === "wallMs" ? "time" : RESOURCE[metric];
+  if (counts.unknown > 0) {
+    const were = counts.unknown === 1 ? "was" : "were";
+    parts.push(`${runs(counts.unknown)} had no ${what} reading and ${were} left out.`);
   }
-  if (o.runs.tooSmall > 0) {
-    const were = o.runs.tooSmall === 1 ? "was" : "were";
-    parts.push(`${runs(o.runs.tooSmall)} used too little ${what} to measure and ${were} left out.`);
+  if (counts.tooSmall > 0) {
+    const were = counts.tooSmall === 1 ? "was" : "were";
+    parts.push(`${runs(counts.tooSmall)} used too little ${what} to measure and ${were} left out.`);
   }
+  return parts;
+}
+
+// Re-done and left-out runs in the same words bench run uses; "" when there are none.
+export function runNotes(
+  counts: Pick<RunCounts, "redone" | "unknown" | "tooSmall">,
+  metric: Metric,
+): string {
+  const parts = counts.redone > 0 ? [redoneText(counts.redone)] : [];
+  parts.push(...leftOutText(counts, metric));
   return parts.join(" ");
 }

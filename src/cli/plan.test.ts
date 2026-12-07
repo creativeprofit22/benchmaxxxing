@@ -64,6 +64,17 @@ test("advice sizes maxRuns by bench run's stopping rule on the paired difference
   expect(sequentialDetectable(sd, need, alpha, tuning)).toBeLessThanOrEqual(0.02);
   expect(text).toContain("bench run stops as soon as the answer is clear");
   expect(text).not.toContain("same-vs-same");
+  expect(text).not.toContain("re-done");
+  expect(text).not.toContain("left out");
+});
+
+test("advice says how many pilot runs were re-done or left out", () => {
+  const { text } = advise({ ...pilot, redone: 2, unknown: 1, tooSmall: 0 }, config());
+  expect(text).toContain(
+    "Pilot: 8 runs of A and 8 runs of B. Spread is how much runs vary, as a share of their average.\n" +
+      "2 runs re-done because the machine was busy. 1 run had no time reading and was left out.\n",
+  );
+  expect(text).not.toContain("too little");
 });
 
 test("a quiet pair is still asked for at least the config minimum of 10 runs", () => {
