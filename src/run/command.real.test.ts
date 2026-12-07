@@ -35,6 +35,7 @@ test("records exit code and output files under <runsRoot>/<runId>/<slot>/", asyn
   });
   expect(r.exitCode).toBe(3);
   expect(r.timedOut).toBe(false);
+  expect(r.signal).toBeNull();
   expect(relative(root, r.stdoutPath).replaceAll("\\", "/")).toBe("run-a/7/stdout.txt");
   expect(relative(root, r.stderrPath).replaceAll("\\", "/")).toBe("run-a/7/stderr.txt");
   expect(readFileSync(r.stdoutPath, "utf8")).toBe("hello out");
@@ -101,3 +102,20 @@ test("on timeout the grandchild is killed too", async () => {
   while (alive(pid)) await Bun.sleep(100);
   expect(alive(pid)).toBe(false);
 });
+
+test.skipIf(process.platform === "win32")(
+  "a child killed by a signal we didn't send records the signal",
+  async () => {
+    const r = await runSlot({
+      cmd: node(`process.kill(process.pid, "SIGTERM")`),
+      timeoutMs: 60_000,
+      runId: "run-sig",
+      slot: 0,
+      runsRoot: root,
+    });
+    expect(r.signal).toBe("SIGTERM");
+    expect(r.exitCode).toBeNull();
+    expect(r.timedOut).toBe(false);
+    expect(readFileSync(r.stderrPath, "utf8")).toContain("killed by signal SIGTERM");
+  },
+);

@@ -32,6 +32,8 @@ export type SlotResult = {
   wallMs: number;
   exitCode: number | null;
   timedOut: boolean;
+  // Set when the child died from a signal we didn't send (crash, OOM kill); null otherwise.
+  signal: string | null;
   stdoutPath: string;
   stderrPath: string;
 };
@@ -81,13 +83,22 @@ export function runSlot(opts: RunSlotOptions): Promise<SlotResult> {
     let timedOut = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const start = performance.now();
-    const finish = (exitCode: number | null, error?: Error) => {
+    const finish = (exitCode: number | null, error?: Error, signal: string | null = null) => {
       if (settled) return;
       settled = true;
       const wallMs = performance.now() - start;
       if (timer) clearTimeout(timer);
       if (error) appendFileSync(stderrPath, `${error.message}\n`);
-      resolve({ wallMs, exitCode: timedOut ? null : exitCode, timedOut, stdoutPath, stderrPath });
+      const killedBy = timedOut ? null : signal;
+      if (killedBy) appendFileSync(stderrPath, `killed by signal ${killedBy}\n`);
+      resolve({
+        wallMs,
+        exitCode: timedOut ? null : exitCode,
+        timedOut,
+        signal: killedBy,
+        stdoutPath,
+        stderrPath,
+      });
     };
     try {
       const child = spawn(file, args, {
@@ -101,7 +112,7 @@ export function runSlot(opts: RunSlotOptions): Promise<SlotResult> {
       closeSync(outFd);
       closeSync(errFd);
       child.once("error", (err) => finish(null, err));
-      child.once("exit", (code) => finish(code));
+      child.once("exit", (code, signal) => finish(code, undefined, signal));
       timer = setTimeout(() => {
         timedOut = true;
         if (child.pid !== undefined) killTree(child.pid);
