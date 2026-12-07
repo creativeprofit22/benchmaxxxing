@@ -40,9 +40,12 @@ export async function runSlots<R>({
   threshold = 50,
   maxRequeues = 3,
   beforeGapMs = 100,
+  onKept,
 }: LoopOptions & {
   slots: readonly Slot[];
   runOne: (slot: Slot) => Promise<SlotRun<R>>;
+  // Called as each result is kept, before the next slot runs.
+  onKept?: (kept: KeptResult<R>) => void;
 }): Promise<LoopOutcome<R>> {
   if (!(threshold >= 0 && threshold <= 100))
     throw new RangeError(`threshold must be 0-100, got ${threshold}`);
@@ -62,7 +65,9 @@ export async function runSlots<R>({
     const duringBusy = busyBetween(t1, load.snapshot(), cpuMs);
     // A busy machine taints any outcome, timeouts and failures included; on an idle one they count.
     if (beforeBusy <= threshold && duringBusy <= threshold) {
-      out.results.push({ slot, result, attempt });
+      const kept = { slot, result, attempt };
+      out.results.push(kept);
+      onKept?.(kept);
       continue;
     }
     const requeued = attempt < maxRequeues;

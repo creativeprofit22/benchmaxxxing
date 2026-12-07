@@ -173,6 +173,54 @@ test("runs taken while the machine was busy are re-done and counted", async () =
   expect(o.runs.dropped).toBe(0);
 });
 
+// Load that reads fully busy only across a run that called makeBusy(); idle otherwise.
+function burstLoad() {
+  let t = 0;
+  let busy = 0;
+  let pending = false;
+  const load: LoadSource = {
+    snapshot: () => {
+      t += 100;
+      if (pending) {
+        busy += 100;
+        pending = false;
+      }
+      return { busyMs: busy, totalMs: t };
+    },
+  };
+  return { load, makeBusy: () => void (pending = true) };
+}
+
+for (const how of ["times out", "crashes"] as const) {
+  for (const aaRepeats of [0, 2]) {
+    test(`a run that ${how} on a busy machine is re-done, not a failure (A/A ${aaRepeats})`, async () => {
+      const { load, makeBusy } = burstLoad();
+      const inner = fakeRunner({ old: (n) => 100 + wobble(n), new: (n) => 80 + wobble(n) });
+      let spoiled = 0;
+      const spoil = aaRepeats > 0 ? "old" : "new";
+      const runSlot = async (opts: SlotCall): Promise<SlotResult> => {
+        const r = await inner.runSlot(opts);
+        // The second run of the spoiled candidate is hit by a busy machine, once.
+        if (opts.cmd[0] !== spoil || ++spoiled !== 2) return r;
+        makeBusy();
+        return how === "times out"
+          ? { ...r, timedOut: true, exitCode: null, signal: "SIGKILL" }
+          : { ...r, exitCode: 9 };
+      };
+      const o = await compare({
+        config: config({ aaRepeats }),
+        seed: 11,
+        runSlot,
+        load,
+        sleep: noSleep,
+      });
+      expect(o.category).toBe("win");
+      expect(o.failure).toBeUndefined();
+      expect(o.runs.redone).toBeGreaterThanOrEqual(1);
+    });
+  }
+}
+
 test("pilot timeouts: the first run gets the ceiling, later runs the median times the factor", async () => {
   const { calls, runSlot } = fakeRunner({ old: () => 100, new: () => 50 });
   await compare({

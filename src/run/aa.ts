@@ -3,7 +3,7 @@
 import { pairedBootstrap, type ByItem } from "../core/stats.ts";
 import { noiseFromAA } from "../core/verdict.ts";
 import type { SlotResult } from "./command.ts";
-import { runSlots, type LoopOptions, type SlotRun } from "./loop.ts";
+import { runSlots, type KeptResult, type LoopOptions, type SlotRun } from "./loop.ts";
 import { buildSchedule, type Slot } from "./schedule.ts";
 
 type Timing = Pick<SlotResult, "wallMs" | "exitCode" | "timedOut" | "signal">;
@@ -15,20 +15,21 @@ export type NoiseCheck =
   | ({ ok: true; noise: number } & BusyCounts)
   | ({ ok: false; verdict: string } & BusyCounts);
 
-export type NoiseCheckArgs = LoopOptions & {
+export type NoiseCheckArgs<R extends Timing = Timing> = LoopOptions & {
   baseline: string;
   items: readonly string[];
   repeats: number;
   warmupRepeats?: number;
   seed: number;
   // Runs the baseline for the slot's item; slot.candidate is only the "A" or "B" label.
-  runOne: (slot: Slot, baseline: string) => Promise<SlotRun<Timing>>;
+  runOne: (slot: Slot, baseline: string) => Promise<SlotRun<R>>;
+  onKept?: (kept: KeptResult<R>) => void;
 };
 
 const succeeded = (r: Timing): boolean =>
   r.exitCode === 0 && !r.timedOut && r.signal === null && Number.isFinite(r.wallMs);
 
-export async function checkNoise({
+export async function checkNoise<R extends Timing>({
   baseline,
   items,
   repeats,
@@ -36,7 +37,7 @@ export async function checkNoise({
   seed,
   runOne,
   ...loop
-}: NoiseCheckArgs): Promise<NoiseCheck> {
+}: NoiseCheckArgs<R>): Promise<NoiseCheck> {
   const slots = buildSchedule({ candidates: ["A", "B"], items, repeats, warmupRepeats, seed });
   const { results, disturbed, dropped } = await runSlots({
     ...loop,
@@ -64,10 +65,10 @@ export async function checkNoise({
 }
 
 // The comparison only runs once the A/A check passes, and gets the measured noise for classifyChange.
-export async function compareAfterAA<T>({
+export async function compareAfterAA<T, R extends Timing = Timing>({
   compare,
   ...args
-}: NoiseCheckArgs & { compare: (noise: number) => Promise<T> }): Promise<
+}: NoiseCheckArgs<R> & { compare: (noise: number) => Promise<T> }): Promise<
   | ({ ok: true; noise: number; result: T } & BusyCounts)
   | ({ ok: false; verdict: string } & BusyCounts)
 > {

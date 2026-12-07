@@ -5,7 +5,7 @@ import { decideStop, type StopResult } from "../core/sequential.ts";
 import { compareAfterAA } from "../run/aa.ts";
 import { slotTimeoutMs, type SlotResult } from "../run/command.ts";
 import type { LoadSource } from "../run/load.ts";
-import { runSlots } from "../run/loop.ts";
+import { runSlots, type KeptResult, type SlotRun } from "../run/loop.ts";
 import { buildSchedule } from "../run/schedule.ts";
 import type { Candidate, Config, Direction } from "./config.ts";
 import type { Outcome } from "./explain.ts";
@@ -42,6 +42,9 @@ export function relativeGain(a: number, b: number, direction: Direction): number
   return direction === "lower" ? (a - b) / a : (b - a) / a;
 }
 
+// The time limit travels with the result so a kept failure can name it.
+type Run = SlotResult & { timeoutMs: number };
+
 export async function compare(opts: CompareOptions): Promise<Outcome> {
   const { config, seed } = opts;
   const [A, B] = config.candidates;
@@ -50,11 +53,15 @@ export async function compare(opts: CompareOptions): Promise<Outcome> {
     [A.name, []],
     [B.name, []],
   ]);
-  let failure: { outcome: NonNullable<Outcome["failure"]>; result: SlotResult } | undefined;
+  let failure: { outcome: NonNullable<Outcome["failure"]>; result: Run } | undefined;
   let slotNo = 0;
 
-  const runCandidate = async (c: Candidate, item: string, prefix: string) => {
-    // After a failure the rest of the batch is skipped, not run.
+  const runCandidate = async (
+    c: Candidate,
+    item: string,
+    prefix: string,
+  ): Promise<SlotRun<Run>> => {
+    // After a confirmed failure the rest of the batch is skipped, not run.
     if (failure) return { result: failure.result };
     const timeoutMs = slotTimeoutMs({ pilotMs: pilots.get(c.name)!, factor: config.timeoutFactor });
     const result = await opts.runSlot({
@@ -63,18 +70,23 @@ export async function compare(opts: CompareOptions): Promise<Outcome> {
       timeoutMs,
       slot: `${prefix}${String(slotNo++).padStart(4, "0")}`,
     });
-    if (succeeded(result)) pilots.get(c.name)!.push(result.wallMs);
+    return { result: { ...result, timeoutMs } };
+  };
+
+  // Only runs the loop keeps (idle machine) count: a busy machine's timeout or crash is re-done.
+  const keep = (name: string, { result }: KeptResult<Run>) => {
+    if (failure) return;
+    if (succeeded(result)) pilots.get(name)!.push(result.wallMs);
     else {
       failure = {
         result,
         outcome: {
-          candidate: c.name,
-          detail: describeFailure(result, timeoutMs),
+          candidate: name,
+          detail: describeFailure(result, result.timeoutMs),
           stderrPath: result.stderrPath,
         },
       };
     }
-    return { result };
   };
 
   const outcome = (
@@ -116,6 +128,7 @@ export async function compare(opts: CompareOptions): Promise<Outcome> {
         ...loop,
         slots: slots.slice(i, i + BATCH_SLOTS),
         runOne: (slot) => runCandidate(byName.get(slot.candidate)!, slot.item, ""),
+        onKept: (kept) => keep(kept.slot.candidate, kept),
       });
       redone += out.disturbed.filter((d) => d.requeued).length;
       dropped += out.dropped.length;
@@ -166,6 +179,7 @@ export async function compare(opts: CompareOptions): Promise<Outcome> {
     warmupRepeats: WARMUP_REPEATS,
     seed: seedFrom(`${seed}:aa`),
     runOne: (slot) => runCandidate(A, slot.item, "aa-"),
+    onKept: (kept) => keep(A.name, kept),
     compare: measure,
   });
   const aaRedone = aa.disturbed - aa.dropped;
