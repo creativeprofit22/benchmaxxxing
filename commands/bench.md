@@ -1,5 +1,5 @@
 ---
-argument-hint: [config.json — optional]
+argument-hint: [config.json or criteria profile — optional]
 description: Run benchmaxxxing's bench CLI (criteria, detect or run) and explain its output in plain words.
 allowed-tools: Bash, Read
 ---
@@ -16,15 +16,16 @@ Do not ask for approval between steps.
 
 ## With no arguments
 
-1. Run `bench criteria`.
-2. If it shows only the baseline (no criteria.json yet), say so and suggest `bench detect .` to draft a profile. Run `bench detect .` only if the owner asks for it.
+1. If `.gg/bench/criteria.draft.json` exists in the current folder, run `bench criteria .gg/bench/criteria.draft.json` and pass on the next steps the CLI prints. Do not suggest `bench detect .`; a draft is already there.
+2. Otherwise run `bench criteria`. If it shows only the baseline (no criteria.json yet), say so and suggest `bench detect .` to draft a profile. Run `bench detect .` only if the owner asks for it.
 3. Explain the cards as below.
 
-## With a config path (`$ARGUMENTS`)
+## With a path (`$ARGUMENTS`)
 
-1. Run `bench run $ARGUMENTS` with Bash in the background; it can take a while.
-2. Wait for it to finish and read the full output and its exit code.
-3. Explain the result as below.
+1. If the path is a criteria profile (file name `criteria.json` or `criteria.draft.json`, or any file in `.gg/bench/`), run `bench criteria $ARGUMENTS` and explain the cards as below.
+2. Otherwise it is a benchmark config: run `bench run $ARGUMENTS` with Bash in the background; it can take a while.
+3. Wait for it to finish and read the full output and its exit code.
+4. Explain the result as below.
 
 ## Explaining the output
 
