@@ -1,0 +1,33 @@
+{
+  "agentNative": true,
+  "baseline": {
+    "speed": {
+      "why": "People run this command many times a day; a slow one breaks their flow.",
+      "check": { "config": "speed.sample.json" },
+      "target": "At least as fast as the previous release",
+      "targetSource": { "kind": "own-best", "name": "the last tagged release" }
+    },
+    "usability": {
+      "priority": "nice",
+      "check": { "command": "bun run test" }
+    },
+    "portability": {
+      "applies": false,
+      "reason": "Runs only on the team's Windows build machines."
+    },
+    "footprint": {
+      "current": { "value": "4 runtime dependencies", "measuredAt": "2026-12-01" }
+    }
+  },
+  "criteria": [
+    {
+      "id": "event-triggered-work",
+      "what": "Work starts by itself when something happens (a form is sent, a deal changes stage), not only when a person clicks.",
+      "why": "In a CRM, follow-ups that wait for someone to remember them get forgotten.",
+      "priority": "should",
+      "how": "Fire each event in a test and check the matching job runs once, within the time limit.",
+      "target": "The job starts within 1 second of the event",
+      "note": "Opt-in example for apps like a CRM; most software does not need it, so it is not in the baseline."
+    }
+  ]
+}

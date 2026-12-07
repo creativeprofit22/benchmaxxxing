@@ -1,9 +1,9 @@
 // Whole-run driver: owns the runId, sends every slot's output to .gg/runs/<runId>/,
 // saves one line per run to .gg/history.jsonl, then lets withRun mark the folder and clean up.
 import { spawnSync } from "node:child_process";
-import { appendFileSync, mkdirSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { stamp } from "../contract/versioned.ts";
+import { readVersioned, stamp } from "../contract/versioned.ts";
 import { runSlot, type RunSlotOptions, type SlotResult } from "../run/command.ts";
 import { withRun, type CleanupReport } from "../run/retention.ts";
 import type { Candidate, Metric } from "./config.ts";
@@ -63,6 +63,35 @@ export function appendHistory(root: string, line: HistoryLine): void {
   const file = join(root, HISTORY_FILE);
   mkdirSync(dirname(file), { recursive: true });
   appendFileSync(file, `${JSON.stringify(stamp(HISTORY_KIND, line, HISTORY_SCHEMA))}\n`);
+}
+
+// Every readable history line, oldest first; lines that are not valid history are skipped.
+export function readHistory(root: string): HistoryLine[] {
+  const file = join(root, HISTORY_FILE);
+  if (!existsSync(file)) return [];
+  const lines: HistoryLine[] = [];
+  for (const text of readFileSync(file, "utf8").split(/\r?\n/)) {
+    if (text.trim() === "") continue;
+    try {
+      const line = readVersioned<HistoryLine>(text, {
+        kind: HISTORY_KIND,
+        current: HISTORY_SCHEMA,
+        upgrades: {},
+        file: HISTORY_FILE,
+      });
+      const v = line as Partial<HistoryLine> | null;
+      if (
+        typeof v?.configHash === "string" &&
+        typeof v.date === "string" &&
+        typeof v.verdict?.text === "string"
+      ) {
+        lines.push(line);
+      }
+    } catch {
+      // A broken line must not hide the readable ones.
+    }
+  }
+  return lines;
 }
 
 export function logCleanup(cleanup: CleanupReport, log: (message: string) => void): void {

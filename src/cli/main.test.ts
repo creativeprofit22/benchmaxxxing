@@ -318,3 +318,38 @@ test("bench fresh usage errors exit 2", async () => {
   ]);
   expect(USAGE).toContain("bench fresh [path]");
 });
+
+test("bench criteria prints the cards and exits 0", async () => {
+  const dir = tempRoot();
+  const out: string[] = [];
+  const err: string[] = [];
+  const code = await main(["criteria"], {
+    cwd: dir,
+    out: (t) => out.push(t),
+    err: (t) => err.push(t),
+  });
+  expect(code).toBe(0);
+  expect(err).toEqual([]);
+  expect(out[0]).toStartWith("No criteria.json here; showing the baseline only.\n\nMUST\n");
+});
+
+test("bench criteria usage and profile errors exit 2", async () => {
+  const dir = tempRoot();
+  writeFileSync(join(dir, "bad.json"), JSON.stringify({ criteria: [{ id: "x" }], colour: 1 }));
+  const err: string[] = [];
+  const deps: MainDeps = { cwd: dir, out: () => {}, err: (t) => err.push(t) };
+  expect(await main(["criteria", "nowhere.json"], deps)).toBe(2);
+  expect(await main(["criteria", "bad.json", "extra"], deps)).toBe(2);
+  expect(await main(["criteria", "--seed", "1"], deps)).toBe(2);
+  expect(await main(["criteria", "--runs", "5"], deps)).toBe(2);
+  expect(await main(["criteria", "bad.json"], deps)).toBe(2);
+  expect(err.slice(0, 4)).toEqual([
+    `bench: nowhere.json: no such file\n${USAGE}`,
+    `bench: unexpected argument "extra"\n${USAGE}`,
+    `bench: --seed does not work with criteria\n${USAGE}`,
+    `bench: --runs does not work with criteria\n${USAGE}`,
+  ]);
+  expect(err[4]).toBe("bench: bad.json has 4 problems:");
+  expect(err[5]).toBe("  - colour: unknown field, expected one of agentNative, baseline, criteria");
+  expect(USAGE).toContain("bench criteria [profile.json]");
+});

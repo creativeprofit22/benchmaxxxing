@@ -1,6 +1,7 @@
 // `bench run <config.json> [--seed N]`: checks the config, runs the comparison, prints the verdict.
 // `bench plan <config.json> [--runs N] [--seed N]`: a short pilot that suggests maxRuns.
 // `bench fresh [path]`: reports what is behind its latest release; exit 0 after any report.
+// `bench criteria [profile.json]`: one card per criterion; exit 0 after the cards, 2 on a bad profile.
 // Exit codes: 0 verdict or advice, 1 none (too noisy, a candidate failed, or plan could measure no spread), 2 usage or config error.
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
@@ -10,6 +11,7 @@ import type { RunSlotOptions, SlotResult } from "../run/command.ts";
 import type { LoadSource } from "../run/load.ts";
 import { compare } from "./compare.ts";
 import { configHash, loadConfig } from "./config.ts";
+import { executeCriteria } from "./criteria.ts";
 import { count, explain, VERDICT_CATEGORIES } from "./explain.ts";
 import { executeFresh } from "./fresh.ts";
 import { executePlan, PILOT_RUNS, pilotSize } from "./plan.ts";
@@ -19,6 +21,7 @@ export const USAGE = [
   "usage: bench run <config.json> [--seed N]",
   `       bench plan <config.json> [--runs N] [--seed N]   (pilot of ${PILOT_RUNS} runs per candidate by default)`,
   "       bench fresh [path]   (what is behind its latest release; path defaults to this folder)",
+  "       bench criteria [profile.json]   (what to aim for and why; defaults to criteria.json, else the baseline)",
 ].join("\n");
 
 export type MainDeps = {
@@ -67,8 +70,26 @@ export async function main(argv: readonly string[], deps: MainDeps = {}): Promis
   }
   const [command, file, ...extra] = parsed.positionals;
   if (command === undefined) return usage("missing command");
-  if (command !== "run" && command !== "plan" && command !== "fresh") {
+  if (command !== "run" && command !== "plan" && command !== "fresh" && command !== "criteria") {
     return usage(`unknown command "${command}"`);
+  }
+  if (command === "criteria") {
+    if (extra.length > 0) return usage(`unexpected argument "${extra[0]}"`);
+    if (parsed.values.seed !== undefined) return usage("--seed does not work with criteria");
+    if (parsed.values.runs !== undefined) return usage("--runs does not work with criteria");
+    const cwd = deps.cwd ?? process.cwd();
+    if (file !== undefined && !existsSync(resolve(cwd, file))) {
+      return usage(`${file}: no such file`);
+    }
+    const result = executeCriteria({ path: file, cwd, root: deps.root ?? cwd });
+    if (!result.ok) {
+      const n = result.errors.length;
+      err(`bench: ${result.label} has ${n} problem${n === 1 ? "" : "s"}:`);
+      for (const e of result.errors) err(`  - ${e}`);
+      return 2;
+    }
+    out(result.text);
+    return 0;
   }
   if (command === "fresh") {
     if (extra.length > 0) return usage(`unexpected argument "${extra[0]}"`);

@@ -1,0 +1,16 @@
+{
+  "candidates": [
+    {
+      "name": "split",
+      "command": "bun",
+      "args": ["-e", "'{item}'.repeat(20000).split('').join('')"]
+    },
+    { "name": "spread", "command": "bun", "args": ["-e", "[...'{item}'.repeat(20000)].join('')"] }
+  ],
+  "items": ["ab", "xyz"],
+  "metric": "wallMs",
+  "direction": "lower",
+  "minEffect": 0.05,
+  "maxRuns": 200,
+  "seed": 1
+}
