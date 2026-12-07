@@ -36,6 +36,8 @@ export type SlotResult = {
   signal: string | null;
   stdoutPath: string;
   stderrPath: string;
+  // CPU time of the child's whole process tree when a caller can measure it; runSlot leaves it unset.
+  cpuMs?: number;
 };
 
 export type RunSlotOptions = {
