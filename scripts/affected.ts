@@ -98,7 +98,7 @@ export function changedFiles(base = "HEAD", cwd = "."): string[] {
     const env = { GIT_INDEX_FILE: tmp };
     const add = git(["-c", "core.safecrlf=false", "add", "-A"], cwd, env);
     if (!add.ok) throw new Error(`git add failed: ${add.err}`);
-    const diff = git(["diff", "--cached", "--name-only", target], cwd, env);
+    const diff = git(["diff", "--cached", "--name-only", "--no-renames", target], cwd, env);
     if (!diff.ok) throw new Error(`git diff failed: ${diff.err}`);
     return diff.out ? diff.out.split("\n").map((l) => l.trim()) : [];
   } finally {

@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { changedFiles, GitBaseError } from "./affected.ts";
@@ -49,4 +49,16 @@ test("a repo with no commits lists every file", () => {
 test("an invalid base is reported", () => {
   const dir = repo();
   expect(() => changedFiles("nope", dir)).toThrow(GitBaseError);
+});
+
+test("a moved file lists both its old and new paths", () => {
+  const dir = repo();
+  mkdirSync(join(dir, "src", "run"), { recursive: true });
+  mkdirSync(join(dir, "src", "cli"), { recursive: true });
+  writeFileSync(join(dir, "src", "run", "a.ts"), "export const a = 1;\n");
+  git(dir, "add", "-A");
+  git(dir, "commit", "-q", "-m", "init");
+  git(dir, "mv", "src/run/a.ts", "src/cli/a.ts");
+
+  expect(changedFiles("HEAD", dir).sort()).toEqual(["src/cli/a.ts", "src/run/a.ts"]);
 });
