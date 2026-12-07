@@ -1,5 +1,10 @@
 import { expect, test } from "bun:test";
-import { mergeFailures, parseJUnitFailures } from "./failed-reporter.ts";
+import {
+  fallbackFailures,
+  mergeFailures,
+  parseJUnitFailures,
+  parseJUnitSuiteFiles,
+} from "./failed-reporter.ts";
 
 const SAMPLE = `<?xml version="1.0" encoding="UTF-8"?>
 <testsuites name="bun test" tests="3" failures="2">
@@ -34,4 +39,46 @@ test("no failures gives an empty list", () => {
 test("merging removes duplicates", () => {
   const a = { file: "f", name: "n" };
   expect(mergeFailures([a], [a, { file: "f", name: "m" }])).toEqual([a, { file: "f", name: "m" }]);
+});
+
+const files = ["src/core/a.test.ts", "src/core/b.test.ts"];
+
+test("suite files are read back with forward slashes", () => {
+  const xml = `<testsuites><testsuite name="x" file="src\\core\\a.test.ts" tests="1"></testsuite></testsuites>`;
+  expect(parseJUnitSuiteFiles(xml)).toEqual(["src/core/a.test.ts"]);
+});
+
+test("fallback records nothing for a passing run", () => {
+  expect(fallbackFailures(files, 0, null)).toEqual([]);
+});
+
+test("fallback records every file as a whole-file failure when no JUnit was written", () => {
+  expect(
+    fallbackFailures(
+      files.map((f) => `./${f}`),
+      1,
+      null,
+    ),
+  ).toEqual([
+    { file: "src/core/a.test.ts", name: "" },
+    { file: "src/core/b.test.ts", name: "" },
+  ]);
+});
+
+test("fallback records only files missing from the JUnit report", () => {
+  const parsed = {
+    failures: [{ file: "src/core/a.test.ts", name: "t" }],
+    suiteFiles: ["src/core/a.test.ts"],
+  };
+  expect(fallbackFailures(files, 1, parsed)).toEqual([{ file: "src/core/b.test.ts", name: "" }]);
+});
+
+test("fallback records every file when the run failed but nothing explains it", () => {
+  const parsed = { failures: [], suiteFiles: files };
+  expect(fallbackFailures(files, 1, parsed)).toHaveLength(2);
+});
+
+test("fallback adds nothing when JUnit failures cover every file", () => {
+  const parsed = { failures: [{ file: "src/core/a.test.ts", name: "t" }], suiteFiles: files };
+  expect(fallbackFailures(files, 1, parsed)).toEqual([]);
 });

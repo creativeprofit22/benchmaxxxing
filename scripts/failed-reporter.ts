@@ -53,6 +53,35 @@ export function parseJUnitFailures(xml: string): FailedTest[] {
   return failures;
 }
 
+const normPath = (p: string): string => p.replaceAll("\\", "/").replace(/^\.\//, "");
+
+// Files bun reported on; a file that fails to load (or has no tests) gets no testsuite at all.
+export function parseJUnitSuiteFiles(xml: string): string[] {
+  const files = new Set<string>();
+  for (const m of xml.matchAll(/<testsuite\b([^>]*?)\/?>/g)) {
+    const file = attr(m[1] ?? "", "file");
+    if (file) files.add(normPath(file));
+  }
+  return [...files];
+}
+
+export type ParsedJUnit = { failures: readonly FailedTest[]; suiteFiles: readonly string[] };
+
+// An empty name means "the whole file failed": it never loaded, so no test name is known.
+export function fallbackFailures(
+  files: readonly string[],
+  exitCode: number,
+  parsed: ParsedJUnit | null,
+): FailedTest[] {
+  if (exitCode === 0) return [];
+  const all = files.map((f) => ({ file: normPath(f), name: "" }));
+  if (parsed === null) return all;
+  const reported = new Set(parsed.suiteFiles.map(normPath));
+  const missing = all.filter((f) => !reported.has(f.file));
+  if (missing.length === 0 && parsed.failures.length === 0) return all;
+  return missing;
+}
+
 export function readLastFailed(path: string): FailedTest[] {
   if (!existsSync(path)) return [];
   return JSON.parse(readFileSync(path, "utf8")) as FailedTest[];
@@ -64,10 +93,20 @@ export function mergeFailures(a: readonly FailedTest[], b: readonly FailedTest[]
   return [...seen.values()];
 }
 
-export function recordFailures(junitPath: string, lastFailedPath: string): void {
-  if (!existsSync(junitPath)) return;
-  const fresh = parseJUnitFailures(readFileSync(junitPath, "utf8"));
-  rmSync(junitPath, { force: true });
+export function recordFailures(
+  junitPath: string,
+  lastFailedPath: string,
+  files: readonly string[] = [],
+  exitCode = 0,
+): void {
+  let parsed: ParsedJUnit | null = null;
+  if (existsSync(junitPath)) {
+    const xml = readFileSync(junitPath, "utf8");
+    parsed = { failures: parseJUnitFailures(xml), suiteFiles: parseJUnitSuiteFiles(xml) };
+    rmSync(junitPath, { force: true });
+  }
+  const fresh = [...(parsed?.failures ?? []), ...fallbackFailures(files, exitCode, parsed)];
+  if (parsed === null && fresh.length === 0) return;
   const merged = mergeFailures(readLastFailed(lastFailedPath), fresh);
   writeFileSync(lastFailedPath, `${JSON.stringify(merged, null, 2)}\n`);
 }

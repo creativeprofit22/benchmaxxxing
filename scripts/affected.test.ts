@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { buildNamePattern, selectTests } from "./affected.ts";
+import { buildNamePattern, rerunArgs, rerunFailures, selectTests } from "./affected.ts";
 
 describe("selectTests", () => {
   test("docs-only changes run nothing", () => {
@@ -69,5 +69,47 @@ describe("buildNamePattern", () => {
     expect(re.test("a.b [c]")).toBe(true);
     expect(re.test("axb [c]")).toBe(false);
     expect(re.test("outer fails (x) more")).toBe(false);
+  });
+});
+
+describe("rerunFailures", () => {
+  test("re-runs every file even when the first one still fails", () => {
+    const attempted: string[] = [];
+    const code = rerunFailures(
+      [
+        { file: "src/core/a.test.ts", name: "a" },
+        { file: "src/run/b.real.test.ts", name: "b" },
+        { file: "src/cli/c.test.ts", name: "c" },
+      ],
+      (files) => {
+        attempted.push(...files);
+        return attempted.length === 1 ? 1 : 0;
+      },
+    );
+    expect(code).toBe(1);
+    expect(attempted).toEqual([
+      "src/core/a.test.ts",
+      "src/run/b.real.test.ts",
+      "src/cli/c.test.ts",
+    ]);
+  });
+});
+
+describe("rerunArgs", () => {
+  test("filters by name normally", () => {
+    expect(rerunArgs(["a"])).toEqual([`--test-name-pattern=${buildNamePattern(["a"])}`]);
+  });
+
+  test("a whole-file entry re-runs the file without a name filter", () => {
+    expect(rerunArgs(["a", ""])).toEqual([]);
+  });
+
+  test("rerunFailures passes no filter for a whole-file failure", () => {
+    const seen: (readonly string[] | undefined)[] = [];
+    rerunFailures([{ file: "src/core/a.test.ts", name: "" }], (_f, _s, extra) => {
+      seen.push(extra);
+      return 0;
+    });
+    expect(seen).toEqual([[]]);
   });
 });

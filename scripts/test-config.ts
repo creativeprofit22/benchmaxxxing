@@ -60,6 +60,7 @@ export function runBunTests(
     ...files.map((f) => `./${f}`),
   ];
   const { exitCode } = Bun.spawnSync(cmd, { stdio: ["inherit", "inherit", "inherit"] });
-  recordFailures(JUNIT_FILE, LAST_FAILED_FILE);
-  return exitCode ?? 1;
+  const code = exitCode ?? 1;
+  recordFailures(JUNIT_FILE, LAST_FAILED_FILE, files, code);
+  return code;
 }

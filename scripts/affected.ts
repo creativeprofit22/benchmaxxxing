@@ -12,6 +12,7 @@ import {
   listTests,
   runBunTests,
   type Layer,
+  type Settings,
 } from "./test-config.ts";
 
 // Layers that import a layer and so must re-test when it changes.
@@ -76,6 +77,12 @@ export function buildNamePattern(names: readonly string[]): string {
   return `^(?:${names.map(escapeRegex).join("|")})$`;
 }
 
+// A whole-file entry (empty name) re-runs the file without a name filter.
+export function rerunArgs(names: readonly string[]): string[] {
+  if (names.includes("")) return [];
+  return [`--test-name-pattern=${buildNamePattern(names)}`];
+}
+
 function git(args: string[], cwd: string, env?: Record<string, string>) {
   const r = Bun.spawnSync(["git", ...args], { cwd, env: { ...process.env, ...env } });
   return { ok: r.exitCode === 0, out: r.stdout.toString().trim(), err: r.stderr.toString().trim() };
@@ -107,23 +114,39 @@ export function changedFiles(base = "HEAD", cwd = "."): string[] {
   }
 }
 
+export type TestRunner = (
+  files: readonly string[],
+  settings: Settings,
+  extraArgs?: readonly string[],
+) => number;
+
+// Re-runs every file even after one fails, so no recorded failure is dropped.
+export function rerunFailures(failed: readonly FailedTest[], run: TestRunner): number {
+  const byFile = new Map<string, string[]>();
+  for (const f of failed) byFile.set(f.file, [...(byFile.get(f.file) ?? []), f.name]);
+  let code = 0;
+  for (const [file, names] of byFile) {
+    const args = rerunArgs(names);
+    console.log(
+      args.length === 0
+        ? `re-running all tests in ${file}`
+        : `re-running ${names.length} failed test(s) in ${file}`,
+    );
+    const settings = isReal(file) ? REAL : FAST;
+    const c = run([file], settings, args);
+    code ||= c;
+  }
+  return code;
+}
+
 function runFailedOnly(): number {
   const failed = readLastFailed(LAST_FAILED_FILE);
   if (failed.length === 0) {
     console.log(`no recorded failures in ${LAST_FAILED_FILE}`);
     return 0;
   }
-  const byFile = new Map<string, string[]>();
-  for (const f of failed as FailedTest[])
-    byFile.set(f.file, [...(byFile.get(f.file) ?? []), f.name]);
   clearFailures(LAST_FAILED_FILE);
-  let code = 0;
-  for (const [file, names] of byFile) {
-    console.log(`re-running ${names.length} failed test(s) in ${file}`);
-    const settings = isReal(file) ? REAL : FAST;
-    code ||= runBunTests([file], settings, [`--test-name-pattern=${buildNamePattern(names)}`]);
-  }
-  return code;
+  return rerunFailures(failed, runBunTests);
 }
 
 function main(argv: string[]): number {
@@ -151,7 +174,8 @@ function main(argv: string[]): number {
   let code = runBunTests(fast, FAST);
   if (sel.real) {
     const real = listTests("real", { layers: sel.layers, scripts: sel.all });
-    code ||= runBunTests(real, REAL);
+    const c = runBunTests(real, REAL);
+    code ||= c;
   }
   return code;
 }
