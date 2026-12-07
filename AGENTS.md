@@ -1,0 +1,45 @@
+# AGENTS.md: benchmaxxxing
+
+A lean benchmarking and self-improvement CLI, written in TypeScript and run by Bun.
+
+## Runtime and tooling
+
+- Bun 1.4.5+ does everything: installs (`bun install`, lockfile `bun.lock`), scripts, runtime and tests (`bun test`). No npm, Node, fnm or build step.
+- Run scripts as `bun run <script>` in bash and PowerShell alike. `scripts/bun-guard.ts` stops test, check and typecheck on another runtime or an older Bun.
+- Dev dependencies are pinned exactly (no `^`): typescript, @types/bun, oxlint, oxfmt. No runtime dependencies without asking.
+- Erasable TypeScript only: no enum, namespace or parameter properties. Imports use `.ts` extensions.
+
+## Layers (src/)
+
+- `core`: pure maths and verdicts. No fs, network or child processes.
+- `run`: scheduling, timing, running processes. May use core.
+- `connect`: connectors to commands, agents and registries. May use core and run.
+- `cli`: the command-line entry point. May use everything.
+
+## Scripts
+
+- `bun run test`: fast tests (everything except `*.real.test.ts`).
+- `bun run test:real`: real tests, the ones that start processes, touch git or the network.
+- `bun run typecheck`: `tsc --noEmit`.
+- `bun run lint`: oxlint. `bun run format`: oxfmt rewrites files.
+- `bun run check`: oxlint, `oxfmt --check`, then every `scripts/check-*.ts`; exits 1 if any fails.
+- `bun run affected [base]`: tests only what changed since a git base (default HEAD, untracked files included), plus layers that depend on it. Real tests run only when src/run or src/connect changed; package.json, bun.lock, tsconfig, Oxc config or scripts/ run everything; docs run nothing.
+- `bun scripts/affected.ts --failed-only`: re-runs only the tests in `.gg/last-failed.json` (written after every test run), never the whole suite.
+
+## Tests
+
+- Timeouts and concurrency live in one place, `scripts/test-config.ts`: fast 30 s per test, 2 at once; real 120 s, 1 at once. The timeout is a hang alarm, not a speed check.
+- Never assert on wall-clock time: the machine is old and the repo sits on a spinning disk. Seed any randomness.
+- Name a test `*.real.test.ts` if it starts processes, touches git or the network.
+
+## Scratch
+
+- `.gg/` is GG Coder scratch (plans, junit.xml, last-failed.json) and is git-ignored.
+
+## Permissions
+
+Ask the user only before deleting anything outside .gg/, before paid model runs not named in the run's config, and before the improvement loop touches the main working tree. Everything else runs without asking.
+
+## Older roadmap phases
+
+Roadmap phases written before the TypeScript/Bun switch name files .mjs, say Node 22/26, npm, fnm, node --test or // @ts-check: create them as .ts with the same base name, run them with Bun and follow this file instead.
