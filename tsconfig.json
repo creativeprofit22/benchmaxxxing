@@ -15,5 +15,5 @@
     "types": ["bun"],
     "resolveJsonModule": true
   },
-  "include": ["src", "scripts"]
+  "include": ["src", "scripts", "bin"]
 }

@@ -1,18 +1,31 @@
 // Whole-run driver: owns the runId, sends every slot's output to .gg/runs/<runId>/,
-// saves the summary to .gg/history.jsonl, then lets withRun mark the folder and clean up.
+// saves one line per run to .gg/history.jsonl, then lets withRun mark the folder and clean up.
+import { spawnSync } from "node:child_process";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { stamp } from "../contract/versioned.ts";
 import { runSlot, type RunSlotOptions, type SlotResult } from "../run/command.ts";
 import { withRun, type CleanupReport } from "../run/retention.ts";
+import type { Candidate } from "./config.ts";
+import type { Category, RunCounts } from "./explain.ts";
 
 export const HISTORY_FILE = ".gg/history.jsonl";
 export const HISTORY_KIND = "history-line";
 export const HISTORY_SCHEMA = 1;
 
+// What a run reports about itself; executeRun adds id, date and git commit.
+export type RunRecord = {
+  configHash: string;
+  seed: number;
+  candidates: Candidate[];
+  verdict: { category: Category; text: string };
+  interval: { lower: number; upper: number } | null;
+  runs: RunCounts;
+};
+export type HistoryLine = { id: string; date: string; commit: string | null } & RunRecord;
+
 // ok: the run reached a verdict it stands behind; false for "machine too noisy" and other non-results.
-export type RunReport = { ok: boolean; verdict: string; statistics: unknown };
-export type HistoryLine = { id: string; date: string; verdict: string; statistics: unknown };
+export type RunReport = { ok: boolean; record: RunRecord };
 
 export type RunContext = {
   runId: string;
@@ -27,10 +40,22 @@ export type ExecuteRunOptions = {
   now?: () => number;
   log?: (message: string) => void;
   slotRunner?: (opts: RunSlotOptions) => Promise<SlotResult>;
+  commit?: (root: string) => string | null;
 };
 
 export function newRunId(now: number = Date.now()): string {
   return `${new Date(now).toISOString().replace(/[:.]/g, "-")}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+// The commit being measured, or null outside a git repository.
+export function gitCommit(root: string): string | null {
+  const r = spawnSync("git", ["rev-parse", "HEAD"], {
+    cwd: root,
+    encoding: "utf8",
+    windowsHide: true,
+  });
+  const sha = r.status === 0 ? r.stdout.trim() : "";
+  return /^[0-9a-f]{40,64}$/.test(sha) ? sha : null;
 }
 
 export function appendHistory(root: string, line: HistoryLine): void {
@@ -53,10 +78,18 @@ export async function executeRun(
   const runId = opts.runId ?? newRunId(now());
   const log = opts.log ?? ((message) => console.error(message));
   const slotRunner = opts.slotRunner ?? runSlot;
+  const commit = (opts.commit ?? gitCommit)(root);
   const ctx: RunContext = {
     runId,
     runSlot: (slot) => slotRunner({ ...slot, runId, root }),
   };
+  const save = (report: RunReport) =>
+    appendHistory(root, {
+      id: runId,
+      date: new Date(now()).toISOString(),
+      commit,
+      ...report.record,
+    });
   const result = await withRun<RunReport>(
     {
       root,
@@ -65,19 +98,15 @@ export async function executeRun(
       maxBytes: opts.maxBytes,
       now,
       // Synchronous append: a passed marker is only written once this line is on disk.
-      saveSummary: (report) =>
-        appendHistory(root, {
-          id: runId,
-          date: new Date(now()).toISOString(),
-          verdict: report.verdict,
-          statistics: report.statistics,
-        }),
+      saveSummary: save,
     },
     async () => {
       const report = await drive(ctx);
       return { status: report.ok ? "passed" : "failed", summary: report };
     },
   );
+  // Failed runs keep their folder, so their line can follow clean-up.
+  if (result.status === "failed") save(result.summary);
   logCleanup(result.cleanup, log);
   return { ...result.summary, runId, cleanup: result.cleanup };
 }

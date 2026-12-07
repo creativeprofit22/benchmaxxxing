@@ -1,0 +1,83 @@
+// Turns a comparison outcome into plain sentences: no jargon, the range as percentages,
+// and how many runs were used and re-done.
+import type { Direction } from "./config.ts";
+
+export type Category = "win" | "loss" | "even" | "max-reached" | "too-noisy" | "failed";
+export type RunCounts = { used: number; max: number; redone: number; dropped: number };
+
+export type Outcome = {
+  category: Category;
+  baseline: string;
+  candidate: string;
+  direction: Direction;
+  // Relative difference per run, positive when the candidate is better (0.2 = 20%).
+  interval: { lower: number; upper: number } | null;
+  // The smallest difference that matters, after raising it to the A/A noise.
+  minEffect: number;
+  runs: RunCounts;
+  failure?: { candidate: string; detail: string; stderrPath: string };
+};
+
+export const VERDICT_CATEGORIES: readonly Category[] = ["win", "loss", "even", "max-reached"];
+
+export const count = (n: number): string => n.toLocaleString("en-US");
+const runs = (n: number): string => `${count(n)} run${n === 1 ? "" : "s"}`;
+
+// 0.183 -> "18", 0.0349 -> "3.5": whole numbers from 10%, one decimal below.
+export function percent(fraction: number): string {
+  const v = Math.abs(fraction) * 100;
+  return count(v >= 10 ? Math.round(v) : Math.round(v * 10) / 10);
+}
+
+function range(a: number, b: number): string {
+  const [lo, hi] = [percent(Math.min(a, b)), percent(Math.max(a, b))];
+  return lo === hi ? `about ${lo}%` : `${lo}–${hi}%`;
+}
+
+function headline(o: Outcome): string {
+  const A = o.baseline;
+  const B = o.candidate;
+  const better = o.direction === "lower" ? "faster" : "higher";
+  const worse = o.direction === "lower" ? "slower" : "lower";
+  const iv = o.interval;
+  switch (o.category) {
+    case "win":
+      return iv
+        ? `${B} is ${range(iv.lower, iv.upper)} ${better} than ${A} (sure).`
+        : `${B} is ${better} than ${A} (sure).`;
+    case "loss":
+      return iv
+        ? `${B} is ${range(-iv.upper, -iv.lower)} ${worse} than ${A} (sure).`
+        : `${B} is ${worse} than ${A} (sure).`;
+    case "even": {
+      const same = o.direction === "lower" ? "the same speed" : "the same";
+      return `${B} and ${A} are ${same}: any difference is under ${percent(o.minEffect)}% (sure).`;
+    }
+    case "max-reached": {
+      if (!iv) return `No clear answer: too few good runs to compare ${B} with ${A}.`;
+      const side = (x: number) => `${percent(x)}% ${x < 0 ? worse : better}`;
+      return `No clear answer: ${B} is between ${side(iv.lower)} and ${side(iv.upper)} than ${A} (not sure).`;
+    }
+    case "too-noisy":
+      return o.runs.dropped > 0
+        ? `No answer: the machine stayed busy, so ${runs(o.runs.dropped)} had to be skipped. Close heavy programs and try again.`
+        : `No answer: the machine is too noisy, because ${A} run against itself already looked different. Close heavy programs and try again.`;
+    case "failed": {
+      const f = o.failure;
+      return f
+        ? `No answer: ${f.candidate} ${f.detail}. Its error output is in ${f.stderrPath}.`
+        : "No answer: a candidate failed.";
+    }
+  }
+}
+
+export function explain(o: Outcome): string {
+  const parts = [headline(o)];
+  const verdict = VERDICT_CATEGORIES.includes(o.category);
+  if (verdict) parts.push(`Stopped after ${count(o.runs.used)} of ${runs(o.runs.max)}.`);
+  if (o.runs.redone > 0) parts.push(`${runs(o.runs.redone)} re-done because the machine was busy.`);
+  if (verdict && o.runs.dropped > 0) {
+    parts.push(`${runs(o.runs.dropped)} skipped because the machine stayed busy.`);
+  }
+  return parts.join(" ");
+}

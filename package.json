@@ -2,6 +2,9 @@
   "name": "benchmaxxxing",
   "version": "0.0.0",
   "private": true,
+  "bin": {
+    "bench": "bin/bench.ts"
+  },
   "type": "module",
   "scripts": {
     "test": "bun scripts/bun-guard.ts && bun scripts/run-tests.ts fast",

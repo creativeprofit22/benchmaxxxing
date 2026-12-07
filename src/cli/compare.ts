@@ -1,0 +1,181 @@
+// One A-vs-B comparison: the A/A noise check on A, then the seeded schedule in batches of
+// 10 slots, stopping as soon as decideStop has an answer or a candidate fails.
+import { seedFrom } from "../core/rng.ts";
+import { decideStop, type StopResult } from "../core/sequential.ts";
+import { compareAfterAA } from "../run/aa.ts";
+import { slotTimeoutMs, type SlotResult } from "../run/command.ts";
+import type { LoadSource } from "../run/load.ts";
+import { runSlots } from "../run/loop.ts";
+import { buildSchedule } from "../run/schedule.ts";
+import type { Candidate, Config, Direction } from "./config.ts";
+import type { Outcome } from "./explain.ts";
+import type { RunContext } from "./run.ts";
+
+export const BATCH_SLOTS = 10;
+export const WARMUP_REPEATS = 1;
+
+export type CompareOptions = {
+  config: Config;
+  seed: number;
+  runSlot: RunContext["runSlot"];
+  load?: LoadSource;
+  sleep?: (ms: number) => Promise<unknown>;
+};
+
+const succeeded = (r: SlotResult): boolean =>
+  r.exitCode === 0 && !r.timedOut && r.signal === null && Number.isFinite(r.wallMs);
+
+function describeFailure(r: SlotResult, timeoutMs: number): string {
+  if (r.timedOut) return `took longer than its ${(timeoutMs / 1000).toFixed(1)} s time limit`;
+  if (r.signal) return `was killed by signal ${r.signal}`;
+  if (r.exitCode === null) return "could not start";
+  return `exited with code ${r.exitCode}`;
+}
+
+// The item reaches the command as {item} in its args and as BENCH_ITEM in its environment.
+export function commandFor(c: Candidate, item: string): string[] {
+  return [c.command, ...c.args.map((a) => a.replaceAll("{item}", item))];
+}
+
+// Positive when B is better: the share of A's value that B saves (or adds, for "higher").
+export function relativeGain(a: number, b: number, direction: Direction): number {
+  return direction === "lower" ? (a - b) / a : (b - a) / a;
+}
+
+export async function compare(opts: CompareOptions): Promise<Outcome> {
+  const { config, seed } = opts;
+  const [A, B] = config.candidates;
+  const loop = { load: opts.load, sleep: opts.sleep };
+  const pilots = new Map<string, number[]>([
+    [A.name, []],
+    [B.name, []],
+  ]);
+  let failure: { outcome: NonNullable<Outcome["failure"]>; result: SlotResult } | undefined;
+  let slotNo = 0;
+
+  const runCandidate = async (c: Candidate, item: string, prefix: string) => {
+    // After a failure the rest of the batch is skipped, not run.
+    if (failure) return { result: failure.result };
+    const timeoutMs = slotTimeoutMs({ pilotMs: pilots.get(c.name)!, factor: config.timeoutFactor });
+    const result = await opts.runSlot({
+      cmd: commandFor(c, item),
+      env: { BENCH_ITEM: item },
+      timeoutMs,
+      slot: `${prefix}${String(slotNo++).padStart(4, "0")}`,
+    });
+    if (succeeded(result)) pilots.get(c.name)!.push(result.wallMs);
+    else {
+      failure = {
+        result,
+        outcome: {
+          candidate: c.name,
+          detail: describeFailure(result, timeoutMs),
+          stderrPath: result.stderrPath,
+        },
+      };
+    }
+    return { result };
+  };
+
+  const outcome = (
+    category: Outcome["category"],
+    extra: Partial<Outcome> & Pick<Outcome, "runs">,
+  ): Outcome => ({
+    category,
+    baseline: A.name,
+    candidate: B.name,
+    direction: config.direction,
+    interval: null,
+    minEffect: config.minEffect,
+    ...extra,
+  });
+  const failed = (runs: Outcome["runs"]) => outcome("failed", { runs, failure: failure!.outcome });
+
+  const measure = async (noise: number): Promise<Outcome> => {
+    const none = { used: 0, max: config.maxRuns, redone: 0, dropped: 0 };
+    if (failure) return failed(none);
+    const minEffect = Math.max(config.minEffect, noise);
+    const slots = buildSchedule({
+      candidates: [A.name, B.name],
+      items: config.items,
+      repeats: Math.ceil(config.maxRuns / config.items.length),
+      warmupRepeats: WARMUP_REPEATS,
+      seed,
+    });
+    const byName = new Map([
+      [A.name, A],
+      [B.name, B],
+    ]);
+    const halves = new Map<string, { a?: number; b?: number }>();
+    const diffs: number[] = [];
+    let stop: StopResult | undefined;
+    let redone = 0;
+    let dropped = 0;
+    for (let i = 0; i < slots.length; i += BATCH_SLOTS) {
+      const out = await runSlots({
+        ...loop,
+        slots: slots.slice(i, i + BATCH_SLOTS),
+        runOne: (slot) => runCandidate(byName.get(slot.candidate)!, slot.item, ""),
+      });
+      redone += out.disturbed.filter((d) => d.requeued).length;
+      dropped += out.dropped.length;
+      if (failure) break;
+      for (const { slot, result } of out.results) {
+        if (slot.phase !== "measure") continue;
+        // A pair is the same repeat and item measured on both sides.
+        const key = `${slot.repeat}\u0000${slot.item}`;
+        const half = halves.get(key) ?? {};
+        if (slot.candidate === A.name) half.a = result.wallMs;
+        else half.b = result.wallMs;
+        halves.set(key, half);
+        if (half.a !== undefined && half.b !== undefined) {
+          diffs.push(relativeGain(half.a, half.b, config.direction));
+          halves.delete(key);
+        }
+      }
+      if (diffs.length === 0) continue;
+      stop = decideStop(diffs.slice(0, config.maxRuns), {
+        minEffect,
+        maxRuns: config.maxRuns,
+        alpha: config.alpha,
+      });
+      if (stop.decision !== "continue") break;
+    }
+    const runs = {
+      used: Math.min(diffs.length, config.maxRuns),
+      max: config.maxRuns,
+      redone,
+      dropped,
+    };
+    if (failure) return failed(runs);
+    // Running out of schedule (dropped slots leave pairs unfinished) also counts as max-reached.
+    const category = !stop || stop.decision === "continue" ? "max-reached" : stop.decision;
+    const interval =
+      stop?.lower !== undefined && stop.upper !== undefined
+        ? { lower: stop.lower, upper: stop.upper }
+        : null;
+    return outcome(category, { interval, minEffect, runs });
+  };
+
+  if (config.aaRepeats === 0) return measure(0);
+  const aa = await compareAfterAA({
+    ...loop,
+    baseline: A.name,
+    items: config.items,
+    repeats: config.aaRepeats,
+    warmupRepeats: WARMUP_REPEATS,
+    seed: seedFrom(`${seed}:aa`),
+    runOne: (slot) => runCandidate(A, slot.item, "aa-"),
+    compare: measure,
+  });
+  const aaRedone = aa.disturbed - aa.dropped;
+  if (aa.ok) {
+    const r = aa.result;
+    return {
+      ...r,
+      runs: { ...r.runs, redone: r.runs.redone + aaRedone, dropped: r.runs.dropped + aa.dropped },
+    };
+  }
+  const runs = { used: 0, max: config.maxRuns, redone: aaRedone, dropped: aa.dropped };
+  return failure ? failed(runs) : outcome("too-noisy", { runs });
+}

@@ -4,7 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RunSlotOptions, SlotResult } from "../run/command.ts";
 import { runsDir } from "../run/retention.ts";
-import { HISTORY_FILE, executeRun, type RunContext, type RunReport } from "./run.ts";
+import {
+  HISTORY_FILE,
+  executeRun,
+  type RunContext,
+  type RunRecord,
+  type RunReport,
+} from "./run.ts";
 
 const temps: string[] = [];
 afterEach(() => {
@@ -34,6 +40,18 @@ async function fakeSlot(opts: RunSlotOptions): Promise<SlotResult> {
   };
 }
 
+const record = (category: RunRecord["verdict"]["category"], text: string): RunRecord => ({
+  configHash: "f".repeat(64),
+  seed: 7,
+  candidates: [
+    { name: "A", command: "a", args: [] },
+    { name: "B", command: "b", args: ["{item}"] },
+  ],
+  verdict: { category, text },
+  interval: category === "win" ? { lower: 0.1, upper: 0.2 } : null,
+  runs: { used: category === "win" ? 4 : 0, max: 10, redone: 1, dropped: 0 },
+});
+
 const drive = (report: RunReport) => async (ctx: RunContext) => {
   await ctx.runSlot({ cmd: ["x"], timeoutMs: 1000, slot: 0 });
   return report;
@@ -43,8 +61,15 @@ test("a passing run saves a history line and its folder is cleaned up", async ()
   const root = tempRoot();
   const logs: string[] = [];
   const out = await executeRun(
-    { root, runId: "pass-1", now: () => 0, slotRunner: fakeSlot, log: (m) => logs.push(m) },
-    drive({ ok: true, verdict: "B is faster", statistics: { runs: 4 } }),
+    {
+      root,
+      runId: "pass-1",
+      now: () => 0,
+      slotRunner: fakeSlot,
+      log: (m) => logs.push(m),
+      commit: () => "abc123",
+    },
+    drive({ ok: true, record: record("win", "B is faster") }),
   );
   expect(seen.at(-1)?.root).toBe(root);
   expect(out.cleanup.deleted).toEqual(["pass-1"]);
@@ -57,24 +82,37 @@ test("a passing run saves a history line and its folder is cleaned up", async ()
       data: {
         id: "pass-1",
         date: "1970-01-01T00:00:00.000Z",
-        verdict: "B is faster",
-        statistics: { runs: 4 },
+        commit: "abc123",
+        ...record("win", "B is faster"),
       },
     },
   ]);
   expect(logs).toEqual([]);
 });
 
-test("a failing run keeps its folder with a failed marker", async () => {
+test("a failing run keeps its folder with a failed marker and still saves a history line", async () => {
   const root = tempRoot();
   const out = await executeRun(
-    { root, runId: "fail-1", now: () => 0, slotRunner: fakeSlot, log: () => {} },
-    drive({ ok: false, verdict: "machine too noisy", statistics: {} }),
+    {
+      root,
+      runId: "fail-1",
+      now: () => 0,
+      slotRunner: fakeSlot,
+      log: () => {},
+      commit: () => null,
+    },
+    drive({ ok: false, record: record("too-noisy", "No answer") }),
   );
   expect(out.ok).toBe(false);
   expect(out.cleanup.deleted).toEqual([]);
   const dir = join(runsDir(root), "fail-1");
   expect(existsSync(join(dir, "0", "stdout.txt"))).toBe(true);
   expect(JSON.parse(readFileSync(join(dir, "run.json"), "utf8")).data.status).toBe("failed");
-  expect(existsSync(join(root, HISTORY_FILE))).toBe(false);
+  const line = JSON.parse(readFileSync(join(root, HISTORY_FILE), "utf8"));
+  expect(line.data).toEqual({
+    id: "fail-1",
+    date: "1970-01-01T00:00:00.000Z",
+    commit: null,
+    ...record("too-noisy", "No answer"),
+  });
 });

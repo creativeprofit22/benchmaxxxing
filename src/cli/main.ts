@@ -1,0 +1,118 @@
+// `bench run <config.json> [--seed N]`: checks the config, runs the comparison, prints the verdict.
+// Exit codes: 0 verdict, 1 no verdict (too noisy, a candidate failed), 2 usage or config error.
+import { resolve } from "node:path";
+import { parseArgs } from "node:util";
+import type { RunSlotOptions, SlotResult } from "../run/command.ts";
+import type { LoadSource } from "../run/load.ts";
+import { compare } from "./compare.ts";
+import { configHash, loadConfig } from "./config.ts";
+import { count, explain, VERDICT_CATEGORIES } from "./explain.ts";
+import { executeRun } from "./run.ts";
+
+export const USAGE = "usage: bench run <config.json> [--seed N]";
+
+export type MainDeps = {
+  cwd?: string;
+  // Project folder that gets .gg/runs and .gg/history.jsonl; defaults to cwd.
+  root?: string;
+  runId?: string;
+  now?: () => number;
+  commit?: (root: string) => string | null;
+  slotRunner?: (opts: RunSlotOptions) => Promise<SlotResult>;
+  load?: LoadSource;
+  sleep?: (ms: number) => Promise<unknown>;
+  out?: (text: string) => void;
+  err?: (text: string) => void;
+};
+
+const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
+export async function main(argv: readonly string[], deps: MainDeps = {}): Promise<number> {
+  const out = deps.out ?? ((text) => console.log(text));
+  const err = deps.err ?? ((text) => console.error(text));
+  const usage = (problem: string) => {
+    err(`bench: ${problem}\n${USAGE}`);
+    return 2;
+  };
+
+  let parsed;
+  try {
+    parsed = parseArgs({
+      args: [...argv],
+      allowPositionals: true,
+      strict: true,
+      options: { seed: { type: "string" }, help: { type: "boolean", short: "h" } },
+    });
+  } catch (e) {
+    return usage(message(e));
+  }
+  if (parsed.values.help) {
+    out(USAGE);
+    return 0;
+  }
+  const [command, file, ...extra] = parsed.positionals;
+  if (command === undefined) return usage("missing command");
+  if (command !== "run") return usage(`unknown command "${command}"`);
+  if (file === undefined) return usage("missing <config.json>");
+  if (extra.length > 0) return usage(`unexpected argument "${extra[0]}"`);
+  const seedText = parsed.values.seed;
+  if (seedText !== undefined && !(/^-?\d+$/.test(seedText) && Number.isSafeInteger(+seedText))) {
+    return usage(`--seed: expected a whole number, got "${seedText}"`);
+  }
+
+  const cwd = deps.cwd ?? process.cwd();
+  const loaded = loadConfig(resolve(cwd, file));
+  if (!loaded.ok) {
+    const n = loaded.errors.length;
+    err(`bench: ${file} has ${n} problem${n === 1 ? "" : "s"}:`);
+    for (const e of loaded.errors) err(`  - ${e}`);
+    return 2;
+  }
+  const config = loaded.config;
+  const seed =
+    seedText !== undefined
+      ? Number(seedText)
+      : (config.seed ?? Math.floor(Math.random() * 2 ** 31));
+  const [A, B] = config.candidates;
+  err(
+    `bench: comparing ${B.name} with ${A.name}, up to ${count(config.maxRuns)} runs, seed ${seed}`,
+  );
+
+  try {
+    const report = await executeRun(
+      {
+        root: deps.root ?? cwd,
+        runId: deps.runId,
+        now: deps.now,
+        commit: deps.commit,
+        slotRunner: deps.slotRunner,
+        log: err,
+      },
+      async (ctx) => {
+        const outcome = await compare({
+          config,
+          seed,
+          runSlot: ctx.runSlot,
+          load: deps.load,
+          sleep: deps.sleep,
+        });
+        return {
+          ok: VERDICT_CATEGORIES.includes(outcome.category),
+          record: {
+            configHash: configHash(config),
+            seed,
+            candidates: config.candidates,
+            verdict: { category: outcome.category, text: explain(outcome) },
+            interval: outcome.interval,
+            runs: outcome.runs,
+          },
+        };
+      },
+    );
+    out(report.record.verdict.text);
+    return report.ok ? 0 : 1;
+  } catch (e) {
+    err(`bench: the run stopped with an error: ${message(e)}`);
+    return 1;
+  }
+}

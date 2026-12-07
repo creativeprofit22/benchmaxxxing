@@ -1,0 +1,231 @@
+import { expect, test } from "bun:test";
+import type { RunSlotOptions, SlotResult } from "../run/command.ts";
+import type { LoadSource } from "../run/load.ts";
+import { compare, commandFor, relativeGain } from "./compare.ts";
+import type { Config } from "./config.ts";
+
+type SlotCall = Omit<RunSlotOptions, "runId" | "root">;
+
+const idle: LoadSource = { snapshot: () => ({ busyMs: 0, totalMs: 0 }) };
+const noSleep = async () => {};
+
+const config = (over: Partial<Config> = {}): Config => ({
+  candidates: [
+    { name: "old", command: "old", args: ["--item", "{item}"] },
+    { name: "new", command: "new", args: [] },
+  ],
+  items: ["a", "b"],
+  metric: "wall-time",
+  direction: "lower",
+  minEffect: 0.02,
+  maxRuns: 200,
+  alpha: 0.05,
+  timeoutFactor: 5,
+  aaRepeats: 0,
+  ...over,
+});
+
+// Deterministic fake: each command's time comes from `times`, plus a small repeating wobble.
+function fakeRunner(
+  times: Record<string, (n: number) => number>,
+  exitCodes: Record<string, number> = {},
+) {
+  const calls: SlotCall[] = [];
+  const runSlot = async (opts: SlotCall): Promise<SlotResult> => {
+    const n = calls.length;
+    calls.push(opts);
+    const cmd = opts.cmd[0]!;
+    return {
+      wallMs: times[cmd]!(n),
+      exitCode: exitCodes[cmd] ?? 0,
+      timedOut: false,
+      signal: null,
+      stdoutPath: `/runs/${opts.slot}/stdout.txt`,
+      stderrPath: `/runs/${opts.slot}/stderr.txt`,
+    };
+  };
+  return { calls, runSlot };
+}
+
+const wobble = (n: number) => (n * 7) % 5;
+
+test("a clearly faster candidate wins with an interval that reads as a percentage", async () => {
+  const { calls, runSlot } = fakeRunner({
+    old: (n) => 100 + wobble(n),
+    new: (n) => 80 + wobble(n),
+  });
+  const o = await compare({ config: config(), seed: 1, runSlot, load: idle, sleep: noSleep });
+  expect(o.category).toBe("win");
+  expect(o.interval!.lower).toBeGreaterThan(0.1);
+  expect(o.interval!.upper).toBeLessThan(0.3);
+  expect(o.runs.used).toBeGreaterThanOrEqual(10);
+  expect(o.runs.used).toBeLessThan(200);
+  expect(o.runs.redone).toBe(0);
+  // Item reaches the command both ways.
+  const old = calls.find((c) => c.cmd[0] === "old")!;
+  expect(old.cmd).toEqual(["old", "--item", old.env!.BENCH_ITEM!]);
+  expect(["a", "b"]).toContain(old.env!.BENCH_ITEM!);
+});
+
+test("a slower candidate is a loss, and higher-is-better flips it to a win", async () => {
+  const times = { old: (n: number) => 100 + wobble(n), new: (n: number) => 130 + wobble(n) };
+  const loss = await compare({
+    config: config(),
+    seed: 2,
+    ...fakeRunner(times),
+    load: idle,
+    sleep: noSleep,
+  });
+  expect(loss.category).toBe("loss");
+  const win = await compare({
+    config: config({ direction: "higher" }),
+    seed: 2,
+    ...fakeRunner(times),
+    load: idle,
+    sleep: noSleep,
+  });
+  expect(win.category).toBe("win");
+});
+
+test("matching candidates end even", async () => {
+  const same = (n: number) => 100 + (n % 2);
+  const o = await compare({
+    config: config({ minEffect: 0.05 }),
+    seed: 3,
+    ...fakeRunner({ old: same, new: same }),
+    load: idle,
+    sleep: noSleep,
+  });
+  expect(o.category).toBe("even");
+  expect(o.minEffect).toBe(0.05);
+});
+
+test("a coin-flip difference stops at maxRuns without an answer", async () => {
+  // B alternates 10% better and 10% worse, wider than minEffect.
+  const o = await compare({
+    config: config({ minEffect: 0.01, maxRuns: 20 }),
+    seed: 4,
+    ...fakeRunner({ old: () => 100, new: (n) => (Math.floor(n / 2) % 2 ? 90 : 110) }),
+    load: idle,
+    sleep: noSleep,
+  });
+  expect(o.category).toBe("max-reached");
+  expect(o.runs).toMatchObject({ used: 20, max: 20 });
+  expect(o.interval!.lower).toBeLessThan(0);
+  expect(o.interval!.upper).toBeGreaterThan(0);
+});
+
+test("the A/A check runs only the baseline, then raises minEffect to its noise", async () => {
+  const { calls, runSlot } = fakeRunner({
+    old: (n) => 100 + wobble(n),
+    new: (n) => 60 + wobble(n),
+  });
+  const o = await compare({
+    config: config({ aaRepeats: 5, minEffect: 0 }),
+    seed: 5,
+    runSlot,
+    load: idle,
+    sleep: noSleep,
+  });
+  expect(o.category).toBe("win");
+  const aa = calls.filter((c) => String(c.slot).startsWith("aa-"));
+  // 1 warm-up + 5 repeats, 2 items, A on both sides.
+  expect(aa.length).toBe(24);
+  expect(new Set(aa.map((c) => c.cmd[0]))).toEqual(new Set(["old"]));
+  expect(o.minEffect).toBeGreaterThan(0);
+});
+
+test("a machine that stays busy during the A/A check ends too noisy before comparing", async () => {
+  let t = 0;
+  const busy: LoadSource = { snapshot: () => ((t += 100), { busyMs: t, totalMs: t }) };
+  const { calls, runSlot } = fakeRunner({ old: () => 100, new: () => 50 });
+  const o = await compare({
+    config: config({ aaRepeats: 2 }),
+    seed: 6,
+    runSlot,
+    load: busy,
+    sleep: noSleep,
+  });
+  expect(o.category).toBe("too-noisy");
+  expect(o.runs.dropped).toBeGreaterThan(0);
+  expect(o.runs.redone).toBeGreaterThan(0);
+  expect(calls.every((c) => String(c.slot).startsWith("aa-"))).toBe(true);
+});
+
+test("runs taken while the machine was busy are re-done and counted", async () => {
+  // The first two slots see a fully busy machine; after that it is idle.
+  let calls = 0;
+  const load: LoadSource = {
+    snapshot: () => {
+      calls++;
+      return { busyMs: Math.min(calls, 6) * 100, totalMs: calls * 100 };
+    },
+  };
+  const o = await compare({
+    config: config(),
+    seed: 7,
+    ...fakeRunner({ old: (n) => 100 + wobble(n), new: (n) => 80 + wobble(n) }),
+    load,
+    sleep: noSleep,
+  });
+  expect(o.category).toBe("win");
+  expect(o.runs.redone).toBe(2);
+  expect(o.runs.dropped).toBe(0);
+});
+
+test("pilot timeouts: the first run gets the ceiling, later runs the median times the factor", async () => {
+  const { calls, runSlot } = fakeRunner({ old: () => 100, new: () => 50 });
+  await compare({
+    config: config({ timeoutFactor: 3 }),
+    seed: 8,
+    runSlot,
+    load: idle,
+    sleep: noSleep,
+  });
+  const old = calls.filter((c) => c.cmd[0] === "old");
+  expect(old[0]!.timeoutMs).toBe(600_000);
+  expect(old[1]!.timeoutMs).toBe(300);
+  expect(calls.filter((c) => c.cmd[0] === "new")[1]!.timeoutMs).toBe(150);
+});
+
+test("a crashing candidate stops the run and names it with its error output", async () => {
+  const { calls, runSlot } = fakeRunner({ old: () => 100, new: () => 50 }, { new: 3 });
+  const o = await compare({
+    config: config({ aaRepeats: 2 }),
+    seed: 9,
+    runSlot,
+    load: idle,
+    sleep: noSleep,
+  });
+  expect(o.category).toBe("failed");
+  expect(o.failure).toEqual({
+    candidate: "new",
+    detail: "exited with code 3",
+    stderrPath: expect.stringMatching(/stderr\.txt$/),
+  });
+  expect(calls.filter((c) => c.cmd[0] === "new").length).toBe(1);
+  expect(o.runs.used).toBe(0);
+});
+
+test("a crashing baseline during the A/A check is a failure, not noise", async () => {
+  const { runSlot } = fakeRunner({ old: () => 100, new: () => 50 }, { old: 1 });
+  const o = await compare({
+    config: config({ aaRepeats: 2 }),
+    seed: 10,
+    runSlot,
+    load: idle,
+    sleep: noSleep,
+  });
+  expect(o.category).toBe("failed");
+  expect(o.failure?.candidate).toBe("old");
+});
+
+test("helpers: item substitution and relative gain", () => {
+  expect(commandFor({ name: "x", command: "c", args: ["{item}/{item}", "k"] }, "i")).toEqual([
+    "c",
+    "i/i",
+    "k",
+  ]);
+  expect(relativeGain(100, 80, "lower")).toBeCloseTo(0.2);
+  expect(relativeGain(100, 80, "higher")).toBeCloseTo(-0.2);
+});
