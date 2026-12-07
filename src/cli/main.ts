@@ -1,25 +1,31 @@
 // `bench run <config.json> [--seed N]`: checks the config, runs the comparison, prints the verdict.
 // `bench plan <config.json> [--runs N] [--seed N]`: a short pilot that suggests maxRuns.
+// `bench fresh [path]`: reports what is behind its latest release; exit 0 after any report.
 // Exit codes: 0 verdict or advice, 1 none (too noisy, a candidate failed, or plan could measure no spread), 2 usage or config error.
+import { existsSync } from "node:fs";
 import { resolve } from "node:path";
+import type { Fetch } from "../connect/fresh.ts";
 import { parseArgs } from "node:util";
 import type { RunSlotOptions, SlotResult } from "../run/command.ts";
 import type { LoadSource } from "../run/load.ts";
 import { compare } from "./compare.ts";
 import { configHash, loadConfig } from "./config.ts";
 import { count, explain, VERDICT_CATEGORIES } from "./explain.ts";
+import { executeFresh } from "./fresh.ts";
 import { executePlan, PILOT_RUNS, pilotSize } from "./plan.ts";
 import { executeRun } from "./run.ts";
 
 export const USAGE = [
   "usage: bench run <config.json> [--seed N]",
   `       bench plan <config.json> [--runs N] [--seed N]   (pilot of ${PILOT_RUNS} runs per candidate by default)`,
+  "       bench fresh [path]   (what is behind its latest release; path defaults to this folder)",
 ].join("\n");
 
 export type MainDeps = {
   cwd?: string;
-  // Project folder that gets .gg/runs and .gg/history.jsonl; defaults to cwd.
+  // Project folder that gets .gg/runs, .gg/history.jsonl and .gg/fresh-cache.json; defaults to cwd.
   root?: string;
+  fetch?: Fetch;
   runId?: string;
   now?: () => number;
   commit?: (root: string) => string | null;
@@ -61,7 +67,33 @@ export async function main(argv: readonly string[], deps: MainDeps = {}): Promis
   }
   const [command, file, ...extra] = parsed.positionals;
   if (command === undefined) return usage("missing command");
-  if (command !== "run" && command !== "plan") return usage(`unknown command "${command}"`);
+  if (command !== "run" && command !== "plan" && command !== "fresh") {
+    return usage(`unknown command "${command}"`);
+  }
+  if (command === "fresh") {
+    if (extra.length > 0) return usage(`unexpected argument "${extra[0]}"`);
+    if (parsed.values.seed !== undefined) return usage("--seed does not work with fresh");
+    if (parsed.values.runs !== undefined) return usage("--runs does not work with fresh");
+    const cwd = deps.cwd ?? process.cwd();
+    const path = resolve(cwd, file ?? ".");
+    if (!existsSync(path)) return usage(`${file}: no such file or folder`);
+    try {
+      out(
+        await executeFresh({
+          path,
+          label: file ?? ".",
+          root: deps.root ?? cwd,
+          fetch: deps.fetch,
+          now: deps.now,
+          bunVersion: process.versions.bun,
+        }),
+      );
+      return 0;
+    } catch (e) {
+      err(`bench: fresh stopped with an error: ${message(e)}`);
+      return 1;
+    }
+  }
   if (file === undefined) return usage("missing <config.json>");
   if (extra.length > 0) return usage(`unexpected argument "${extra[0]}"`);
   const seedText = parsed.values.seed;

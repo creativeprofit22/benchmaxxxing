@@ -1,9 +1,10 @@
 // Reads and checks a `bench run` config by hand: every problem names the field and what it expects.
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { parseRivals, type Rival } from "../core/rivals.ts";
 import type { Metric } from "../run/command.ts";
 
-export type { Metric };
+export type { Metric, Rival };
 
 export type Direction = "lower" | "higher";
 export const METRICS: readonly Metric[] = ["wallMs", "cpuMs", "peakMemoryBytes"];
@@ -21,6 +22,8 @@ export type Config = {
   seed?: number;
   aaRepeats: number;
   sampleIntervalMs: number;
+  // Competitor packages checked by `bench fresh`; not part of what is measured.
+  rivals?: Rival[];
 };
 export type ConfigResult = { ok: true; config: Config } | { ok: false; errors: string[] };
 
@@ -47,6 +50,7 @@ const FIELDS = [
   "seed",
   "aaRepeats",
   "sampleIntervalMs",
+  "rivals",
 ];
 const CANDIDATE_FIELDS = ["name", "command", "args"];
 
@@ -178,6 +182,13 @@ export function parseConfig(raw: unknown): ConfigResult {
     "a whole number of milliseconds, at least 10",
   );
 
+  let rivals: Rival[] | undefined;
+  if (raw.rivals !== undefined) {
+    const parsed = parseRivals(raw.rivals);
+    errors.push(...parsed.errors);
+    rivals = parsed.rivals;
+  }
+
   if (errors.length > 0) return { ok: false, errors };
   const config: Config = {
     candidates: candidates as [Candidate, Candidate],
@@ -192,6 +203,7 @@ export function parseConfig(raw: unknown): ConfigResult {
     sampleIntervalMs,
   };
   if (seed !== undefined) config.seed = seed;
+  if (rivals !== undefined) config.rivals = rivals;
   return { ok: true, config };
 }
 
@@ -215,7 +227,7 @@ export function loadConfig(path: string): ConfigResult {
   return parseConfig(raw);
 }
 
-// Fixed key order with every default filled in, so equal configs hash equally however they're written.
+// Rivals are left out so adding them never changes the hash. Fixed key order with every default filled in, so equal configs hash equally however they're written.
 export function normaliseConfig(config: Config): Config {
   const out: Config = {
     candidates: config.candidates.map((c) => ({

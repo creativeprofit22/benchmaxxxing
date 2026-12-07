@@ -135,7 +135,7 @@ test("candidate and item errors point at the exact entry", () => {
 
 test("unknown keys are rejected and all errors are collected", () => {
   expect(errorsOf({ ...minimal, maxruns: 5, direction: 1 })).toEqual([
-    "maxruns: unknown field, expected one of candidates, items, metric, direction, minEffect, maxRuns, alpha, timeoutFactor, seed, aaRepeats, sampleIntervalMs",
+    "maxruns: unknown field, expected one of candidates, items, metric, direction, minEffect, maxRuns, alpha, timeoutFactor, seed, aaRepeats, sampleIntervalMs, rivals",
     'direction: expected "lower" or "higher", got 1',
   ]);
 });
@@ -183,4 +183,17 @@ test('the old metric name "wall-time" still reads as wallMs', () => {
 test("cpuMs is accepted as a metric", () => {
   const r = parseConfig({ ...minimal, metric: "cpuMs" });
   expect(r.ok && r.config.metric).toBe("cpuMs");
+});
+
+test("rivals are optional, checked by field, and never change the config hash", () => {
+  const rivals = [{ name: "esbuild", registry: "npm", package: "esbuild", pinned: "0.25.0" }];
+  const withRivals = parseConfig({ ...minimal, rivals });
+  const without = parseConfig(minimal);
+  expect(withRivals.ok && withRivals.config.rivals).toEqual(rivals as never);
+  expect(without.ok && "rivals" in without.config).toBe(false);
+  if (!withRivals.ok || !without.ok) throw new Error("expected valid configs");
+  expect(configHash(withRivals.config)).toBe(configHash(without.config));
+  expect(errorsOf({ ...minimal, rivals: [{ ...rivals[0], pinned: "latest" }] })).toEqual([
+    'rivals[0].pinned: expected an exact version like "1.2.3", got "latest"',
+  ]);
 });

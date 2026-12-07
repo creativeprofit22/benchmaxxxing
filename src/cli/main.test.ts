@@ -1,5 +1,14 @@
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RunSlotOptions, SlotResult } from "../run/command.ts";
@@ -144,7 +153,7 @@ test("a bad config prints every field error and exits 2 without running", async 
   expect(await main(["run", "bench.json"], deps)).toBe(2);
   expect(err).toEqual([
     "bench: bench.json has 3 problems:",
-    "  - color: unknown field, expected one of candidates, items, metric, direction, minEffect, maxRuns, alpha, timeoutFactor, seed, aaRepeats, sampleIntervalMs",
+    "  - color: unknown field, expected one of candidates, items, metric, direction, minEffect, maxRuns, alpha, timeoutFactor, seed, aaRepeats, sampleIntervalMs, rivals",
     "  - candidates: expected a list of exactly 2 candidates, baseline first, got []",
     "  - maxRuns: expected a whole number of at least 10, got 5",
   ]);
@@ -229,4 +238,83 @@ test("bench plan rounds the pilot up to whole rounds over the items and says so"
   expect(err[0]).toBe("bench: pilot of 32 runs each of A and B, seed 4");
   expect(pilotSize(30, 4)).toBe(32);
   expect(pilotSize(2, 5)).toBe(10);
+});
+
+function snapshot(dir: string): Record<string, string> {
+  const files: Record<string, string> = {};
+  for (const name of readdirSync(dir, { recursive: true }) as string[]) {
+    const path = join(dir, name);
+    if (statSync(path).isFile()) files[name] = readFileSync(path, "base64");
+  }
+  return files;
+}
+
+test("bench fresh prints the report, exits 0 and leaves the checked project byte-identical", async () => {
+  const project = tempRoot();
+  const tool = tempRoot();
+  writeFileSync(
+    join(project, "package.json"),
+    JSON.stringify({ devDependencies: { typescript: "6.0.0" } }),
+  );
+  writeFileSync(
+    join(project, "package-lock.json"),
+    JSON.stringify({ packages: { "node_modules/typescript": { version: "6.0.3" } } }),
+  );
+  writeFileSync(join(project, "bench.json"), JSON.stringify({ ...goodConfig, rivals: [] }));
+  const before = snapshot(project);
+  const out: string[] = [];
+  const urls: string[] = [];
+  const fetch = async (url: string) => {
+    urls.push(url);
+    return new Response(JSON.stringify({ "dist-tags": { latest: "7.0.2" } }), { status: 200 });
+  };
+  const code = await main(["fresh", project], {
+    cwd: tool,
+    fetch,
+    now: () => Date.UTC(2026, 11, 7),
+    out: (t) => out.push(t),
+    err: () => {},
+  });
+  expect(code).toBe(0);
+  expect(urls).toEqual(["https://registry.npmjs.org/typescript"]);
+  expect(out[0]).toContain(
+    ": 1 major behind, 0 minor or patch behind, 0 current, 0 could not check.",
+  );
+  expect(out[0]).toContain("typescript 6.0.3 → 7.0.2 (npm dev dependency, package-lock.json)");
+  expect(snapshot(project)).toEqual(before);
+  expect(existsSync(join(tool, ".gg", "fresh-cache.json"))).toBe(true);
+});
+
+test("bench fresh still exits 0 when offline", async () => {
+  const project = tempRoot();
+  writeFileSync(join(project, "package.json"), JSON.stringify({ dependencies: { a: "1.0.0" } }));
+  const out: string[] = [];
+  const offline = async (): Promise<Response> => {
+    throw new TypeError("fetch failed");
+  };
+  const code = await main(["fresh"], {
+    cwd: project,
+    fetch: offline,
+    out: (t) => out.push(t),
+    err: () => {},
+  });
+  expect(code).toBe(0);
+  expect(out[0]).toStartWith(
+    ".: 0 major behind, 0 minor or patch behind, 0 current, 1 could not check.\nOffline:",
+  );
+});
+
+test("bench fresh usage errors exit 2", async () => {
+  const { deps, err } = setup(goodConfig);
+  expect(await main(["fresh", "nowhere"], deps)).toBe(2);
+  expect(await main(["fresh", ".", "extra"], deps)).toBe(2);
+  expect(await main(["fresh", "--seed", "1"], deps)).toBe(2);
+  expect(await main(["fresh", "--runs", "5"], deps)).toBe(2);
+  expect(err).toEqual([
+    `bench: nowhere: no such file or folder\n${USAGE}`,
+    `bench: unexpected argument "extra"\n${USAGE}`,
+    `bench: --seed does not work with fresh\n${USAGE}`,
+    `bench: --runs does not work with fresh\n${USAGE}`,
+  ]);
+  expect(USAGE).toContain("bench fresh [path]");
 });

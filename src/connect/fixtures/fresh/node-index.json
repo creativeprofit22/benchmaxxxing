@@ -1,0 +1,52 @@
+[
+  {
+    "version": "v27.0.0-alpha.0.2.0",
+    "date": "2026-11-25",
+    "lts": false
+  },
+  {
+    "version": "v27.0.0-alpha.0.1.1",
+    "date": "2026-11-16",
+    "lts": false
+  },
+  {
+    "version": "v27.0.0-alpha.0.1.0",
+    "date": "2026-11-12",
+    "lts": false
+  },
+  {
+    "version": "v27.0.0-alpha.0.0.0",
+    "date": "2026-10-29",
+    "lts": false
+  },
+  {
+    "version": "v26.14.0",
+    "date": "2026-11-30",
+    "lts": "Lithium"
+  },
+  {
+    "version": "v26.13.1",
+    "date": "2026-11-10",
+    "lts": "Lithium"
+  },
+  {
+    "version": "v25.9.0",
+    "date": "2026-03-31",
+    "lts": false
+  },
+  {
+    "version": "v24.23.0",
+    "date": "2026-11-30",
+    "lts": "Krypton"
+  },
+  {
+    "version": "v23.11.1",
+    "date": "2025-05-14",
+    "lts": false
+  },
+  {
+    "version": "v22.23.5",
+    "date": "2026-11-11",
+    "lts": "Jod"
+  }
+]
