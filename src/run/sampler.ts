@@ -7,7 +7,8 @@
 //          it too (one started in the microseconds before that escapes). Peak memory is the
 //          largest of the summed working sets per poll and any process's own peak working set;
 //          CPU is the job's exact user + kernel time, exited processes included ("tree").
-//          If the job can't be set up, the direct child is read instead ("child").
+//          If the job can't be set up on x64, the direct child is read instead ("child").
+//          On Windows other than x64 kernel32 isn't loaded: memory and CPU are unknown (null).
 //   linux  /proc/<pid>/status VmHWM (the kernel's own peak) and /proc/<pid>/stat CPU ("child")
 //   other  ps -o rss= (current resident size); no CPU
 // Timers and probes are injectable for tests.
@@ -210,9 +211,24 @@ export function samplePeakMemory(
   {
     intervalMs = DEFAULT_INTERVAL_MS,
     platform = process.platform,
-  }: { intervalMs?: number; platform?: NodeJS.Platform } = {},
+    win32Available = win32.available,
+  }: { intervalMs?: number; platform?: NodeJS.Platform; win32Available?: () => boolean } = {},
 ): Sampler {
-  if (platform === "win32" && win32.available()) return windowsSampler(pid, intervalMs);
+  if (platform === "win32") {
+    if (win32Available()) return windowsSampler(pid, intervalMs);
+    // Windows has no ps, so polling would only fail to start a process every interval.
+    const reading: MemoryReading = {
+      peakBytes: null,
+      cpuMs: null,
+      cpuScope: null,
+      polls: 0,
+      readings: 0,
+      intervalMs,
+      method: "win32-unavailable",
+      label: label(intervalMs, false),
+    };
+    return { stop: async () => reading };
+  }
   if (platform === "linux") {
     return pollPeakMemory(pid, { intervalMs, probe: linuxProbe, method: "linux-vmhwm" });
   }

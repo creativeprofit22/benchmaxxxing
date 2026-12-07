@@ -1,5 +1,10 @@
 import { expect, test } from "bun:test";
-import { DEFAULT_INTERVAL_MS, pollPeakMemory, type ProbeReading } from "./sampler.ts";
+import {
+  DEFAULT_INTERVAL_MS,
+  pollPeakMemory,
+  samplePeakMemory,
+  type ProbeReading,
+} from "./sampler.ts";
 
 // Timers run only when the test says so.
 function manualTimers() {
@@ -82,4 +87,19 @@ test("stop waits for a probe that is still running", async () => {
   const stopped = s.stop();
   release();
   expect((await stopped).peakBytes).toBe(42);
+});
+
+test("win32 without kernel32 reports unknown readings and never polls (no ps)", async () => {
+  const r = await samplePeakMemory(process.pid, {
+    platform: "win32",
+    win32Available: () => false,
+  }).stop();
+  expect(r).toMatchObject({
+    peakBytes: null,
+    cpuMs: null,
+    cpuScope: null,
+    polls: 0,
+    readings: 0,
+    method: "win32-unavailable",
+  });
 });

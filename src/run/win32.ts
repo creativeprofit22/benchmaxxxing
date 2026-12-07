@@ -1,5 +1,6 @@
 // Windows process-tree readings through kernel32 (bun:ffi, built in). Loaded only on win32.
-// Struct offsets are for 64-bit Windows; callers fall back to direct-child readings on any failure.
+// Loaded only on x64 (struct offsets are for 64-bit Windows); elsewhere memory and CPU are unknown
+// (null). On x64, callers fall back to direct-child readings if the job can't be set up.
 import { dlopen, FFIType, type Pointer } from "bun:ffi";
 
 const PROCESS_SET_QUOTA = 0x0100;
