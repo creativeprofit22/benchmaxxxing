@@ -29,7 +29,7 @@ Do not ask for approval between steps.
 
 ## Explaining the output
 
-- Quote the CLI's verdict, numbers and exit code exactly as printed.
+- Quote the CLI's verdict, numbers and exit code exactly as printed. `bench run` prints Markdown tables (a bold headline, a 🟢/⚪/🔴/❔ legend, then sections such as "⚡", "✅ Runs that worked" and "📊 Other readings"): pass the headline and tables on as printed; only the "All items (tested)" row is a tested answer, item rows and other readings are information only.
 - Say in plain words what they mean for the owner, and give the next step the CLI itself suggests, if any.
 - Never compute, round, re-derive or reinterpret any number, and never add your own pass/fail judgement.
 - If a line is unclear, say so and show that line as printed.
