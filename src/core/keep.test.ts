@@ -49,7 +49,7 @@ test("losses, prunes and inconclusive tuning results are discarded", () => {
   }
 });
 
-test("at a tie the smaller diff is kept unless held-out items show a loss", () => {
+test("at a tie the smaller diff is kept only when held-out items show no loss and a verdict", () => {
   const tie = { ...good, tuning: { category: "even" as const } };
   const smaller = { added: 1, deleted: 4 };
   expect(decideAttempt({ ...tie, diff: { added: 3, deleted: 1 } })).toEqual({
