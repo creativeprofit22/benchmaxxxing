@@ -15,7 +15,8 @@ export type AttemptReason =
   | "outside-editable"
   | "tampered"
   | "no-change"
-  | "agent-error";
+  | "agent-error"
+  | "setup-failed";
 
 export type AttemptVerdict = "kept" | "discarded" | "overfit";
 

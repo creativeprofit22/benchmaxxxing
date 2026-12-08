@@ -29,7 +29,6 @@ function project(loop: Record<string, unknown> = {}) {
   git(repo, ["init", "-q", "-b", "main"]);
   writeFileSync(join(repo, "speed.json"), speed(100));
   writeFileSync(join(repo, "check.txt"), "do not touch\n");
-  writeFileSync(join(repo, ".gitignore"), ".gg/runs/\n");
   stageAll(repo);
   const start = commitStaged(repo, "start");
   writeFileSync(
@@ -101,6 +100,8 @@ function harness(script: Record<number, FakeAction>, testExits: number[] = []) {
       exitCode = testExits.shift() ?? 0;
       // A failing test run looks like it happened on a busy machine.
       busy = exitCode !== 0;
+    } else if (cmd === "fake-setup-attempts" && basename(opts.cwd!).startsWith("attempt-")) {
+      exitCode = 1;
     } else {
       busy = false;
     }
@@ -280,6 +281,31 @@ test("an agent that cannot start stops the loop with exit 1 and cleans up", asyn
   expect(h.prompts).toHaveLength(1);
   expect(attempts(repo).map((l) => l.data.reason)).toEqual(["agent-error"]);
   expect(r.out[0]).toStartWith("Loop loop-test stopped: 0 kept, 1 discarded, 0 overfit.");
+  expect(git(repo, ["worktree", "list", "--porcelain"]).match(/^worktree /gm)).toHaveLength(1);
+  expect(revParse(repo, "bench-loop/loop-test")).toBe(start);
+  // The kept failed run's output must not show up in the target's git status.
+  expect(existsSync(runsDir(repo))).toBe(true);
+  expect(status(repo)).toBe("");
+});
+
+test("a setup that fails in an attempt worktree is logged as setup-failed and stops the loop", async () => {
+  const { dir, repo, start } = project({ setup: { command: "fake-setup-attempts" } });
+  const h = harness({});
+  const r = await runLoop(dir, h);
+  expect(r.code).toBe(1);
+  expect(h.prompts).toHaveLength(0);
+  const lines = attempts(repo);
+  expect(lines).toHaveLength(1);
+  expect(lines[0]!.data).toMatchObject({
+    attempt: 1,
+    verdict: "discarded",
+    reason: "setup-failed",
+    hypothesis: null,
+    commit: null,
+    checks: { agent: { started: false, note: "setup failed" }, tests: { ran: false } },
+  });
+  expect(r.out[0]).toStartWith("Loop loop-test stopped: 0 kept, 1 discarded, 0 overfit.");
+  expect(git(repo, ["branch", "--list", "bench-loop-attempt/*"]).trim()).toBe("");
   expect(git(repo, ["worktree", "list", "--porcelain"]).match(/^worktree /gm)).toHaveLength(1);
   expect(revParse(repo, "bench-loop/loop-test")).toBe(start);
 });

@@ -173,6 +173,12 @@ function recentLine(line: AttemptLine): string {
   return `attempt ${line.attempt}: ${line.verdict} (${line.reason}${tuning}): ${what}`;
 }
 
+function ignoreAll(folder: string): void {
+  mkdirSync(folder, { recursive: true });
+  const file = join(folder, ".gitignore");
+  if (!existsSync(file)) writeFileSync(file, "*\n");
+}
+
 export async function executeLoop(
   config: LoopConfig,
   label: string,
@@ -216,8 +222,8 @@ export async function executeLoop(
   const counts = { kept: 0, discarded: 0, overfit: 0 };
 
   mkdirSync(loopDir, { recursive: true });
-  // Keeps the target's own git status clean.
-  if (!existsSync(join(loopRoot, ".gitignore"))) writeFileSync(join(loopRoot, ".gitignore"), "*\n");
+  // Keeps the target's own git status clean: loop files and slot output both live under .gg/.
+  for (const folder of [loopRoot, runsDir(target)]) ignoreAll(folder);
   createBranch(target, loopBranch, startSha);
   let bestReady = false;
   let exitCode = 0;
@@ -281,12 +287,47 @@ export async function executeLoop(
   };
 
   const recent: string[] = [];
+  const logAttempt = (line: AttemptLine) => {
+    counts[line.verdict]++;
+    appendFileSync(logPath, `${JSON.stringify(stamp(ATTEMPT_KIND, line, ATTEMPT_SCHEMA))}\n`);
+    recent.push(recentLine(line));
+    if (recent.length > RECENT_LINES) recent.shift();
+    err(
+      `bench: attempt ${line.attempt}/${config.maxAttempts}: ${line.verdict} (${line.reason})${line.hypothesis ? `: ${line.hypothesis}` : ""}`,
+    );
+  };
   const attempt = async (n: number): Promise<"go-on" | "stop"> => {
     const worktree = join(loopDir, `attempt-${n}`);
     const branch = `bench-loop-attempt/${id}/${n}`;
     addWorktree(target, worktree, { branch, from: loopBranch });
     try {
       if (!(await runSetup(worktree, `attempt-${n}/setup`))) {
+        logAttempt({
+          attempt: n,
+          hypothesis: null,
+          filesChanged: [],
+          diff: { added: 0, deleted: 0 },
+          checks: {
+            agent: { started: false, exitCode: null, timedOut: false, note: "setup failed" },
+            editable: { ok: true, outside: [] },
+            tamper: { ok: true, files: [] },
+            tests: {
+              ran: false,
+              passed: false,
+              exitCode: null,
+              timedOut: false,
+              busyPercent: null,
+            },
+          },
+          tuning: null,
+          heldOut: null,
+          verdict: "discarded",
+          reason: "setup-failed",
+          commit: null,
+          tokens: null,
+          costUsd: null,
+          date: new Date(now()).toISOString(),
+        });
         exitCode = 1;
         return "stop";
       }
@@ -351,7 +392,6 @@ export async function executeLoop(
         forceBranch(target, loopBranch, commit);
         moveWorktree(best, commit);
       }
-      counts[decision.verdict]++;
       const line: AttemptLine = {
         attempt: n,
         hypothesis,
@@ -377,12 +417,7 @@ export async function executeLoop(
         costUsd: agent.costUsd,
         date: new Date(now()).toISOString(),
       };
-      appendFileSync(logPath, `${JSON.stringify(stamp(ATTEMPT_KIND, line, ATTEMPT_SCHEMA))}\n`);
-      recent.push(recentLine(line));
-      if (recent.length > RECENT_LINES) recent.shift();
-      err(
-        `bench: attempt ${n}/${config.maxAttempts}: ${decision.verdict} (${decision.reason})${hypothesis ? `: ${hypothesis}` : ""}`,
-      );
+      logAttempt(line);
       if (!agent.started) {
         err(
           `bench: the agent could not start${agent.note ? ` (${agent.note})` : ""}; loop stopped.`,
