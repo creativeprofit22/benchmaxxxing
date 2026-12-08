@@ -303,3 +303,41 @@ test("the pilot runs every candidate and pairs yours with each rival", async () 
   expect(out.pairs!.M).toHaveLength(4);
   expect(out.diffs).toBe(out.pairs!.A!);
 });
+
+test("a failing teardown is a warning in bench plan's output and keeps the exit code", async () => {
+  for (const [yours, want] of [
+    ["fast", 0],
+    ["boom", 1],
+  ] as const) {
+    const root = mkdtempSync(join(tmpdir(), "bmx-cli-plan-"));
+    temps.push(root);
+    const cfg = {
+      ...config({
+        candidates: [
+          { name: "A", command: "bun", args: ["slow"] },
+          { name: "B", command: "bun", args: [yours] },
+        ],
+      }),
+      seed: undefined,
+      teardown: { command: "bun", args: ["cleanup"] },
+    };
+    writeFileSync(join(root, "bench.json"), JSON.stringify(cfg));
+    const { runSlot } = fakeRunner();
+    const out: string[] = [];
+    const code = await main(["plan", "bench.json", "--runs", "4", "--seed", "3"], {
+      cwd: root,
+      runId: "plan-1",
+      now: () => 0,
+      slotRunner: async (opts: RunSlotOptions) => {
+        const r = await runSlot(opts);
+        return opts.slot === "teardown" ? { ...r, exitCode: 1 } : r;
+      },
+      load: idle,
+      sleep: noSleep,
+      out: (t) => out.push(t),
+      err: (t) => out.push(t),
+    });
+    expect(code).toBe(want);
+    expect(out.join("\n")).toContain('Warning: teardown "bun cleanup" exited with code 1');
+  }
+});

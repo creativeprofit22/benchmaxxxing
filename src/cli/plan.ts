@@ -55,10 +55,11 @@ export type PilotData = {
   tooSmall: number;
 };
 
-export type Pilot =
+export type Pilot = (
   | ({ kind: "ok" } & PilotData)
   | { kind: "too-noisy"; reason: string }
-  | { kind: "failed"; candidate: string; detail: string; stderrPath: string; text?: string };
+  | { kind: "failed"; candidate: string; detail: string; stderrPath: string; text?: string }
+) & { warnings?: string[] };
 
 const dropped = (n: number) => `${n} run(s) dropped because the machine stayed busy`;
 
@@ -81,7 +82,16 @@ export async function runPilot(opts: PilotOptions): Promise<Pilot> {
   };
 
   const prepared = await prepareRun(config, opts.runSlot);
+  let pilot: Pilot;
+  let warning: string | null = null;
   try {
+    pilot = await measure();
+  } finally {
+    warning = await teardownRun(config, opts.runSlot);
+  }
+  return warning ? { ...pilot, warnings: [warning] } : pilot;
+
+  async function measure(): Promise<Pilot> {
     if (!prepared.ok) return { kind: "failed", ...prepared.failure };
     let noise = 0;
     let redone = 0;
@@ -174,8 +184,6 @@ export async function runPilot(opts: PilotOptions): Promise<Pilot> {
       );
     }
     return { kind: "ok", ...data };
-  } finally {
-    await teardownRun(config, opts.runSlot);
   }
 }
 
@@ -281,6 +289,12 @@ export function advise(pilot: PilotData, config: Config): { ok: boolean; text: s
 }
 
 export function explainPilot(pilot: Pilot, config: Config): { ok: boolean; text: string } {
+  const advice = explainOutcome(pilot, config);
+  const warnings = pilot.warnings ?? [];
+  return warnings.length ? { ok: advice.ok, text: [advice.text, ...warnings].join("\n") } : advice;
+}
+
+function explainOutcome(pilot: Pilot, config: Config): { ok: boolean; text: string } {
   if (pilot.kind === "too-noisy") {
     return {
       ok: false,
