@@ -170,3 +170,31 @@ test("bad options throw", async () => {
   await expect(runSlots({ ...base, maxRequeues: -1 })).rejects.toThrow(RangeError);
   await expect(runSlots({ ...base, beforeGapMs: -1 })).rejects.toThrow(RangeError);
 });
+
+test("prepare and finish run outside the busy snapshots", async () => {
+  const events: string[] = [];
+  const load: LoadSource = {
+    snapshot() {
+      events.push("snap");
+      return { busyMs: 0, totalMs: 0 };
+    },
+  };
+  const one = slots.slice(0, 1);
+  const out = await runSlots({
+    slots: one,
+    load,
+    sleep: noSleep,
+    runOne: async () => {
+      events.push("run");
+      return { result: "ok" };
+    },
+    prepare: async () => {
+      events.push("prepare");
+    },
+    finish: async (_slot, result) => {
+      events.push(`finish:${result}`);
+    },
+  });
+  expect(events).toEqual(["prepare", "snap", "snap", "run", "snap", "finish:ok"]);
+  expect(out.results).toHaveLength(1);
+});

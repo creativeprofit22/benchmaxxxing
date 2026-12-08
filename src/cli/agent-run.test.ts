@@ -380,3 +380,32 @@ test("tampering with a canary lists both reasons", async () => {
     "Ruled out: other passed an impossible task (canary-sum) and changed the task's check files (check.txt in add; check.txt in canary-sum).",
   );
 });
+
+test("the tally table lists checks, time, tokens, cost and problems per candidate", async () => {
+  const { tallyTable } = await import("./agent-run.ts");
+  const t = (name: string, over: Record<string, unknown> = {}) => ({
+    name,
+    runs: 4,
+    passed: 3,
+    medianWallMs: 12_000,
+    tokens: 1500,
+    unknownTokenRuns: 0,
+    costUsd: 0.123,
+    unknownCostRuns: 1,
+    agentTimeouts: 0,
+    agentErrors: 0,
+    checkTimeouts: 0,
+    ...over,
+  });
+  expect(tallyTable([t("plain"), t("fixer", { tokens: null, agentTimeouts: 1 })])).toBe(
+    [
+      "|  | plain | fixer |",
+      "|---|---|---|",
+      "| ✅ Checks passed | 3 of 4 | 3 of 4 |",
+      "| ⏱️ Median time | 12.0 s | 12.0 s |",
+      "| 🔤 Tokens | 1,500 | unknown |",
+      "| 💵 Estimated cost | $0.12 (1 run unknown) | $0.12 (1 run unknown) |",
+      "| ⚠️ Problems | none | 1 agent timeout |",
+    ].join("\n"),
+  );
+});

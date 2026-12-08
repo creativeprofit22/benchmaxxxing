@@ -23,3 +23,15 @@ test("a zero, negative or non-finite factor is rejected", () => {
   }
   expect(() => slotTimeoutMs({ pilotMs: [], firstRunCeilingMs: 0 })).toThrow(RangeError);
 });
+
+test("metricReading reads built-ins and reported names", async () => {
+  const { metricReading, isBuiltinMetric } = await import("./command.ts");
+  expect(metricReading({ wallMs: 5 }, "wallMs")).toBe(5);
+  expect(metricReading({ cpuMs: 0 }, "cpuMs")).toBe("too-small");
+  expect(metricReading({ reported: { actionMs: 9 } }, "actionMs")).toBe(9);
+  expect(metricReading({ reported: { actionMs: 0 } }, "actionMs")).toBe("missing");
+  expect(metricReading({ reported: { actionMs: -1 } }, "actionMs")).toBe("missing");
+  expect(metricReading({}, "actionMs")).toBe("missing");
+  expect(isBuiltinMetric("peakMemoryBytes")).toBe(true);
+  expect(isBuiltinMetric("actionMs")).toBe(false);
+});

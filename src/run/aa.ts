@@ -2,12 +2,11 @@
 // If the same thing can't match itself, the machine is too noisy for a verdict.
 import { pairedBootstrap, type ByItem } from "../core/stats.ts";
 import { noiseFromAA } from "../core/verdict.ts";
-import { metricReading, type Metric, type SlotResult } from "./command.ts";
+import { metricReading, type Metric, type Readings, type SlotResult } from "./command.ts";
 import { runSlots, type KeptResult, type LoopOptions, type SlotRun } from "./loop.ts";
 import { buildSchedule, type Slot } from "./schedule.ts";
 
-type Timing = Pick<SlotResult, "wallMs" | "exitCode" | "timedOut" | "signal"> &
-  Partial<Pick<SlotResult, Metric>>;
+type Timing = Pick<SlotResult, "wallMs" | "exitCode" | "timedOut" | "signal"> & Readings;
 
 // disturbed: runs taken while the machine was busy; dropped: slots given up on after every re-run was busy;
 // unknown: good runs left out because the metric had no reading; tooSmall: left out because it read 0.
@@ -28,6 +27,8 @@ export type NoiseCheckArgs<R extends Timing = Timing> = LoopOptions & {
   // Runs the baseline for the slot's item; slot.candidate is only the "A" or "B" label.
   runOne: (slot: Slot, baseline: string) => Promise<SlotRun<R>>;
   onKept?: (kept: KeptResult<R>) => void;
+  prepare?: (slot: Slot) => Promise<void>;
+  finish?: (slot: Slot, result: R) => Promise<void>;
 };
 
 const succeeded = (r: Timing): boolean =>

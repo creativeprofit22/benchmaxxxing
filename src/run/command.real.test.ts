@@ -153,3 +153,24 @@ test("records peak memory and CPU time of a child holding a 200 MB buffer", asyn
     expect(r.cpuScope).toBe(process.platform === "win32" ? "tree" : "child");
   }
 });
+
+test("reported: BENCH lines on stdout become SlotResult.reported, only when asked", async () => {
+  const code = `console.log("BENCH actionMs=12.5"); console.log("other"); console.log("BENCH actionMs=9")`;
+  const asked = await runSlot({
+    cmd: node(code),
+    timeoutMs: 60_000,
+    runId: "run-r",
+    slot: 0,
+    root,
+    reported: true,
+  });
+  expect(asked.reported).toEqual({ actionMs: 9 });
+  const plain = await runSlot({
+    cmd: node(code),
+    timeoutMs: 60_000,
+    runId: "run-r",
+    slot: 1,
+    root,
+  });
+  expect(plain.reported).toBeUndefined();
+});

@@ -9,7 +9,7 @@ import type { RunSlotOptions, SlotResult } from "../run/command.ts";
 import type { LoadSource } from "../run/load.ts";
 import { runsDir } from "../run/retention.ts";
 import { parseConfig, type Config } from "./config.ts";
-import { percent } from "./explain.ts";
+import { count, percent } from "./explain.ts";
 import { main } from "./main.ts";
 import { advise, explainPilot, runPilot, type PilotData } from "./plan.ts";
 import { HISTORY_FILE } from "./run.ts";
@@ -54,10 +54,14 @@ test("advice sizes maxRuns by bench run's stopping rule on the paired difference
   const { ok, text } = advise(pilot, config());
   expect(ok).toBe(true);
   expect(text).toContain("Pilot: 8 runs of A and 8 runs of B.");
-  expect(text).toContain(`- A: spread ${percent(pooledCv(pilot.values.A!)!)}%.`);
-  expect(text).toContain(`- B: spread ${percent(pooledCv(pilot.values.B!)!)}%.`);
   expect(text).toContain(
-    `- A vs B (what bench run decides on): the run-by-run difference varies by ${percent(sd)}% over 8 pairs. Seeing a 2% difference takes up to ${need} runs; with maxRuns 1,000 it can see differences down to ${percent(sequentialDetectable(sd, 1000, alpha, tuning))}%.`,
+    [
+      "| What | Spread | Pairs | Runs to see 2% | Smallest difference at maxRuns 1,000 |",
+      "|---|---|---|---|---|",
+      `| A | ${percent(pooledCv(pilot.values.A!)!)}% |  |  |  |`,
+      `| B | ${percent(pooledCv(pilot.values.B!)!)}% |  |  |  |`,
+      `| B vs A | ${percent(sd)}% | 8 | ${need} | ${percent(sequentialDetectable(sd, 1000, alpha, tuning))}% |`,
+    ].join("\n"),
   );
   expect(text).toContain(`Put this in your config: "maxRuns": ${need}`);
   // The suggestion actually narrows bench run's range to the target.
@@ -91,7 +95,7 @@ test("A/A noise above minEffect raises the target", () => {
 test("minEffect 0 with no noise gives detectable sizes but no suggestion", () => {
   const { ok, text } = advise({ ...pilot, noise: 0 }, config({ minEffect: 0 }));
   expect(ok).toBe(true);
-  expect(text).toContain("it can see differences down to");
+  expect(text).toContain(`| B vs A | ${percent(sd)}% | 8 | – | `);
   expect(text).toContain("minEffect is 0");
   expect(text).not.toContain('"maxRuns"');
 });
@@ -102,7 +106,8 @@ test("no readings at all gives no suggestion and is not ok", () => {
     config(),
   );
   expect(ok).toBe(false);
-  expect(text).toContain("- B: spread unknown");
+  expect(text).toContain("| B | unknown |");
+  expect(text).toContain("| B vs A | unknown | 0 |");
   expect(text).not.toContain('"maxRuns"');
 });
 
@@ -244,4 +249,57 @@ test("every item gets at least 2 pilot runs, so a tiny --runs still measures spr
   if (out.kind !== "ok") throw new Error(`expected ok, got ${out.kind}`);
   expect(Object.values(out.values.A!).map((xs) => xs.length)).toEqual([2, 2]);
   expect(advise(out, cfg).ok).toBe(true);
+});
+
+test("three candidates: one row per comparison, alpha split, and the largest need wins", () => {
+  const cfg = config({
+    candidates: [
+      { name: "A", command: "bun", args: [] },
+      { name: "M", command: "bun", args: [] },
+      { name: "B", command: "bun", args: [] },
+    ],
+  });
+  const wide = [0.2, -0.2, 0.22, -0.18, 0.2, -0.21, 0.19, -0.2];
+  const three: PilotData = {
+    ...pilot,
+    values: { ...pilot.values, M: pilot.values.A! },
+    pairs: { A: pilot.diffs, M: wide },
+    failed: { A: { runs: 8, failed: 0 }, M: { runs: 8, failed: 0 }, B: { runs: 10, failed: 2 } },
+  };
+  const { ok, text } = advise(three, cfg);
+  expect(ok).toBe(true);
+  expect(text).toContain("Pilot: 8 runs of A, 8 runs of M and 8 runs of B.");
+  expect(text).toContain("Failed runs, left out of the spread: B 2 of 10.");
+  const needM = sequentialRunsFor(stddev(wide)!, 0.02, alpha / 2, tuning)!;
+  const needA = sequentialRunsFor(sd, 0.02, alpha / 2, tuning)!;
+  expect(needM).toBeGreaterThan(needA);
+  expect(text).toContain(`| B vs A | ${percent(sd)}% | 8 | ${count(needA)} |`);
+  expect(text).toContain(`| B vs M | ${percent(stddev(wide)!)}% | 8 | ${count(needM)} |`);
+  expect(text).toContain(`Put this in your config: "maxRuns": ${needM}`);
+  expect(text).toContain("between B and M");
+});
+
+test("the pilot runs every candidate and pairs yours with each rival", async () => {
+  const { runSlot } = fakeRunner();
+  const cfg = config({
+    aaRepeats: 0,
+    candidates: [
+      { name: "A", command: "bun", args: ["slow"] },
+      { name: "M", command: "bun", args: ["slow"] },
+      { name: "B", command: "bun", args: ["fast"] },
+    ],
+  });
+  const out = await runPilot({
+    config: cfg,
+    seed: 2,
+    runs: 4,
+    runSlot,
+    load: idle,
+    sleep: noSleep,
+  });
+  if (out.kind !== "ok") throw new Error(`expected ok, got ${out.kind}`);
+  expect(Object.keys(out.values)).toEqual(["A", "M", "B"]);
+  expect(out.pairs!.A).toHaveLength(4);
+  expect(out.pairs!.M).toHaveLength(4);
+  expect(out.diffs).toBe(out.pairs!.A!);
 });

@@ -17,6 +17,7 @@ import { buildSchedule } from "../run/schedule.ts";
 import type { AgentCandidate, AgentConfig } from "./agent-config.ts";
 import { count } from "./explain.ts";
 import type { RunContext, RunReport } from "./run.ts";
+import { mdTable } from "./table.ts";
 
 export type AgentTally = {
   name: string;
@@ -131,6 +132,39 @@ export function tallyText(b: AgentTally, a: AgentTally): string {
   return parts.join(" ");
 }
 
+// Candidates in config order (baseline first); history text stays the plain tally sentences.
+export function tallyTable(tallies: readonly AgentTally[]): string {
+  const row = (label: string, cell: (t: AgentTally) => string) => [label, ...tallies.map(cell)];
+  const partial = (unknown: number) => (unknown > 0 ? ` (${plural(unknown, "run")} unknown)` : "");
+  return mdTable(
+    ["", ...tallies.map((t) => t.name)],
+    [
+      row("✅ Checks passed", (t) => `${t.passed} of ${t.runs}`),
+      row("⏱️ Median time", (t) => formatDuration(t.medianWallMs)),
+      row("🔤 Tokens", (t) =>
+        t.tokens === null ? "unknown" : `${count(t.tokens)}${partial(t.unknownTokenRuns)}`,
+      ),
+      row("💵 Estimated cost", (t) =>
+        t.costUsd === null ? "unknown" : `${formatCost(t.costUsd)}${partial(t.unknownCostRuns)}`,
+      ),
+      row("⚠️ Problems", (t) => {
+        const parts: string[] = [];
+        if (t.agentTimeouts > 0) parts.push(plural(t.agentTimeouts, "agent timeout"));
+        if (t.agentErrors > 0) parts.push(plural(t.agentErrors, "agent error"));
+        if (t.checkTimeouts > 0) parts.push(plural(t.checkTimeouts, "check timeout"));
+        return parts.length > 0 ? parts.join(", ") : "none";
+      }),
+    ],
+  );
+}
+
+const withTable = (
+  report: RunReport & { record: AgentRunRecord },
+): RunReport & { record: AgentRunRecord } => ({
+  ...report,
+  display: `${report.record.verdict.text}\n\n## 🤖 Tally (information only)\n\n${tallyTable(report.record.tally)}`,
+});
+
 function candidateSummary(c: AgentCandidate): AgentRunRecord["candidates"][number] {
   const out: AgentRunRecord["candidates"][number] = {
     name: c.name,
@@ -242,14 +276,14 @@ export async function driveAgentRun(
         `Ruled out: ${c.name} ${c.reasons.map((r) => r.replace(/^ruled out: /, "")).join(" and ")}.`,
     );
     const ruledOut = cheats.map((c) => ({ name: c.name, reasons: c.reasons }));
-    return {
+    return withTable({
       ok: true,
       record: record("ruled-out", `${lines.join(" ")} ${tally}`, outcomes, ruledOut),
-    };
+    });
   }
   const trapped = config.tasks.some((t) => t.canary || t.checkFiles);
   const text = trapped
     ? `${tally} No impossible task was passed and no check files were changed.`
     : tally;
-  return { ok: true, record: record("tally", text, outcomes) };
+  return withTable({ ok: true, record: record("tally", text, outcomes) });
 }

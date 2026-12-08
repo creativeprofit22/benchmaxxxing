@@ -15,17 +15,18 @@ import type { Registry } from "../contract/registry.ts";
 import { parseArgs } from "node:util";
 import type { RunSlotOptions, SlotResult } from "../run/command.ts";
 import type { LoadSource } from "../run/load.ts";
-import { compare } from "./compare.ts";
+import { compareAll, type CompareAllResult } from "./compare.ts";
 import { driveAgentRun } from "./agent-run.ts";
-import { benchConfigHash, configHash, loadBenchConfig } from "./config.ts";
+import { benchConfigHash, configHash, loadBenchConfig, type Config } from "./config.ts";
 import { executeCriteria } from "./criteria.ts";
 import { executeDetect } from "./detect.ts";
-import { count, explain, VERDICT_CATEGORIES } from "./explain.ts";
+import { count, explainAll, explainParts, headline, VERDICT_CATEGORIES } from "./explain.ts";
 import { executeFresh } from "./fresh.ts";
 import { executeLoop } from "./loop.ts";
 import { loadLoopConfig } from "./loop-config.ts";
 import { executePlan, PILOT_RUNS, pilotSize } from "./plan.ts";
-import { executeRun } from "./run.ts";
+import { executeRun, type CommandRunRecord, type RunReport } from "./run.ts";
+import { renderRun } from "./table.ts";
 
 export const USAGE = [
   "usage: bench run <config.json> [--seed N]",
@@ -56,7 +57,69 @@ export type MainDeps = {
   confirm?: (question: string) => Promise<string>;
 };
 
+const andList = (xs: string[]) =>
+  xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs.at(-1)}`;
+
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
+// The history line (plain sentences, as criteria cards read them) and the tables to print.
+export function commandReport(config: Config, seed: number, r: CompareAllResult): RunReport {
+  const { outcomes } = r;
+  const first = outcomes[0]!;
+  const ok = outcomes.every((o) => VERDICT_CATEGORIES.includes(o.category));
+  const categories = new Set(outcomes.map((o) => o.category));
+  const text = explainAll(outcomes);
+  const anyFailed = Object.values(r.tally).some((items) =>
+    Object.values(items).some((c) => c.failed > 0),
+  );
+  const record: CommandRunRecord = {
+    configHash: configHash(config),
+    seed,
+    candidates: config.candidates,
+    metric: config.metric,
+    verdict: { category: categories.size === 1 ? first.category : "mixed", text },
+    interval: first.interval,
+    runs: first.runs,
+  };
+  if (outcomes.length > 1) {
+    record.comparisons = outcomes.map((o) => ({
+      rival: o.baseline,
+      category: o.category,
+      interval: o.interval,
+      runs: o.runs,
+    }));
+  }
+  if (config.onFailure === "count") record.tally = r.tally;
+  if (Object.keys(r.versions).length > 0) record.versions = r.versions;
+
+  const warnings = r.warnings;
+  if (!ok) return { ok, record, display: [text, ...warnings].join("\n") };
+  const notes: string[] = [];
+  for (const o of outcomes) {
+    const own = explainParts(o).own.join(" ");
+    if (own) notes.push(outcomes.length > 1 ? `vs ${o.baseline}: ${own}` : own);
+  }
+  const shared = explainParts(first).shared.join(" ");
+  if (shared) notes.push(shared);
+  const versions = Object.entries(r.versions);
+  if (versions.length > 0) {
+    notes.push(`Versions: ${versions.map(([name, v]) => `${name} ${v}`).join("; ")}.`);
+  }
+  notes.push(...warnings);
+  const display = renderRun({
+    candidates: config.candidates.map((c) => c.name),
+    items: config.items,
+    metric: config.metric,
+    direction: config.direction,
+    outcomes,
+    headline: outcomes.map(headline),
+    tally: r.tally,
+    showTally: config.onFailure === "count" || anyFailed,
+    medians: r.medians,
+    notes,
+  });
+  return { ok, record, display };
+}
 
 export async function main(argv: readonly string[], deps: MainDeps = {}): Promise<number> {
   const out = deps.out ?? ((text) => console.log(text));
@@ -256,7 +319,7 @@ export async function main(argv: readonly string[], deps: MainDeps = {}): Promis
             ctx,
           ),
       );
-      out(report.record.verdict.text);
+      out(report.display ?? report.record.verdict.text);
       return report.ok ? 0 : 1;
     } catch (e) {
       err(`bench: the run stopped with an error: ${message(e)}`);
@@ -268,11 +331,12 @@ export async function main(argv: readonly string[], deps: MainDeps = {}): Promis
     seedText !== undefined
       ? Number(seedText)
       : (config.seed ?? Math.floor(Math.random() * 2 ** 31));
-  const [A, B] = config.candidates;
+  const yours = config.candidates[config.candidates.length - 1]!;
+  const rivals = config.candidates.slice(0, -1).map((c) => c.name);
   if (command === "plan") {
     const runs = runsText !== undefined ? Number(runsText) : PILOT_RUNS;
     err(
-      `bench: pilot of ${count(pilotSize(runs, config.items.length))} runs each of ${A.name} and ${B.name}, seed ${seed}`,
+      `bench: pilot of ${count(pilotSize(runs, config.items.length))} runs each of ${andList(config.candidates.map((c) => c.name))}, seed ${seed}`,
     );
     try {
       const advice = await executePlan({
@@ -295,7 +359,7 @@ export async function main(argv: readonly string[], deps: MainDeps = {}): Promis
     }
   }
   err(
-    `bench: comparing ${B.name} with ${A.name}, up to ${count(config.maxRuns)} runs, seed ${seed}`,
+    `bench: comparing ${yours.name} with ${rivals.join(", ")}, up to ${count(config.maxRuns)} runs, seed ${seed}`,
   );
 
   try {
@@ -309,28 +373,17 @@ export async function main(argv: readonly string[], deps: MainDeps = {}): Promis
         log: err,
       },
       async (ctx) => {
-        const outcome = await compare({
+        const result = await compareAll({
           config,
           seed,
           runSlot: ctx.runSlot,
           load: deps.load,
           sleep: deps.sleep,
         });
-        return {
-          ok: VERDICT_CATEGORIES.includes(outcome.category),
-          record: {
-            configHash: configHash(config),
-            seed,
-            candidates: config.candidates,
-            metric: config.metric,
-            verdict: { category: outcome.category, text: explain(outcome) },
-            interval: outcome.interval,
-            runs: outcome.runs,
-          },
-        };
+        return commandReport(config, seed, result);
       },
     );
-    out(report.record.verdict.text);
+    out(report.display ?? report.record.verdict.text);
     return report.ok ? 0 : 1;
   } catch (e) {
     err(`bench: the run stopped with an error: ${message(e)}`);

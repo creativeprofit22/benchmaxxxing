@@ -5,19 +5,34 @@ import { dirname } from "node:path";
 import type { AgentConnector } from "../connect/agent.ts";
 import { agentConnectors } from "../connect/connectors.ts";
 import type { Registry } from "../contract/registry.ts";
+import { REPORTED_NAME } from "../core/reported.ts";
 import { parseRivals, type Rival } from "../core/rivals.ts";
 import { agentConfigHash, parseAgentConfig, type AgentConfig } from "./agent-config.ts";
-import type { Metric } from "../run/command.ts";
+import { BUILTIN_METRICS, type Metric } from "../run/command.ts";
 
 export type { Metric, Rival };
 
 export type Direction = "lower" | "higher";
-export const METRICS: readonly Metric[] = ["wallMs", "cpuMs", "peakMemoryBytes"];
+export const METRICS: readonly Metric[] = BUILTIN_METRICS;
+export const MAX_CANDIDATES = 8;
+// An untimed command around the measured ones; {item} in args is replaced like a candidate's.
+export type Step = { command: string; args: string[] };
+// Run once after setup; its stdout + stderr must contain `contains`.
+export type VersionCheck = Step & { contains: string };
+export type OnFailure = "stop" | "count";
 // cwd is set only by code (bench loop runs each side in its own worktree), never read from a file.
-export type Candidate = { name: string; command: string; args: string[]; cwd?: string };
+export type Candidate = {
+  name: string;
+  command: string;
+  args: string[];
+  cwd?: string;
+  before?: Step;
+  after?: Step;
+  version?: VersionCheck;
+};
 export type Config = {
-  // Exactly two; the first is the baseline "A".
-  candidates: [Candidate, Candidate];
+  // 2 to 8; the last is "yours", every earlier one a rival it is compared with.
+  candidates: [Candidate, Candidate, ...Candidate[]];
   items: string[];
   metric: Metric;
   direction: Direction;
@@ -28,6 +43,11 @@ export type Config = {
   seed?: number;
   aaRepeats: number;
   sampleIntervalMs: number;
+  // "count": a failed run is tallied and left out of the statistics instead of stopping the run;
+  // parseConfig always fills it in, configs built in code may leave it out ("stop").
+  onFailure?: OnFailure;
+  setup?: Step;
+  teardown?: Step;
   // Competitor packages checked by `bench fresh`; not part of what is measured.
   rivals?: Rival[];
 };
@@ -42,6 +62,7 @@ export const CONFIG_DEFAULTS = Object.freeze({
   timeoutFactor: 5,
   aaRepeats: 5,
   sampleIntervalMs: 50,
+  onFailure: "stop",
 } as const);
 
 const FIELDS = [
@@ -56,9 +77,12 @@ const FIELDS = [
   "seed",
   "aaRepeats",
   "sampleIntervalMs",
+  "onFailure",
+  "setup",
+  "teardown",
   "rivals",
 ];
-const CANDIDATE_FIELDS = ["name", "command", "args"];
+const CANDIDATE_FIELDS = ["name", "command", "args", "before", "after", "version"];
 
 const isObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
@@ -82,10 +106,47 @@ export function parseConfig(raw: unknown): ConfigResult {
   };
   unknownKeys(raw, FIELDS, "");
 
+  const step = (
+    v: unknown,
+    field: string,
+    withContains = false,
+  ): Step | VersionCheck | undefined => {
+    if (v === undefined) return undefined;
+    const like = withContains
+      ? '{"command": "bun", "args": ["--version"], "contains": "1.2.3"}'
+      : '{"command": "bun", "args": ["build.ts"]}';
+    if (!isObject(v)) {
+      bad(field, `an object like ${like}`, v);
+      return undefined;
+    }
+    unknownKeys(
+      v,
+      withContains ? ["command", "args", "contains"] : ["command", "args"],
+      `${field}.`,
+    );
+    const args = v.args ?? [];
+    let ok = true;
+    if (!isText(v.command)) {
+      bad(`${field}.command`, "a non-empty string", v.command);
+      ok = false;
+    }
+    if (!Array.isArray(args) || !args.every((a) => typeof a === "string")) {
+      bad(`${field}.args`, "a list of strings", v.args);
+      ok = false;
+    }
+    if (withContains && !isText(v.contains)) {
+      bad(`${field}.contains`, "the non-empty text the version output must contain", v.contains);
+      ok = false;
+    }
+    if (!ok) return undefined;
+    const out: Step = { command: v.command as string, args: [...(args as string[])] };
+    return withContains ? { ...out, contains: v.contains as string } : out;
+  };
+
   const candidates: Candidate[] = [];
   const rc = raw.candidates;
-  if (!Array.isArray(rc) || rc.length !== 2) {
-    bad("candidates", "a list of exactly 2 candidates, baseline first", rc);
+  if (!Array.isArray(rc) || rc.length < 2 || rc.length > MAX_CANDIDATES) {
+    bad("candidates", `a list of 2 to ${MAX_CANDIDATES} candidates, yours last`, rc);
   } else {
     rc.forEach((c: unknown, i) => {
       const f = `candidates[${i}]`;
@@ -100,14 +161,28 @@ export function parseConfig(raw: unknown): ConfigResult {
       if (!Array.isArray(args) || !args.every((a) => typeof a === "string")) {
         bad(`${f}.args`, "a list of strings", c.args);
       }
+      const before = step(c.before, `${f}.before`);
+      const after = step(c.after, `${f}.after`);
+      const version = step(c.version, `${f}.version`, true) as VersionCheck | undefined;
       if (isText(c.name) && isText(c.command) && Array.isArray(args)) {
-        candidates.push({ name: c.name, command: c.command, args: [...(args as string[])] });
+        const cand: Candidate = { name: c.name, command: c.command, args: [...(args as string[])] };
+        if (before) cand.before = before;
+        if (after) cand.after = after;
+        if (version) cand.version = version;
+        candidates.push(cand);
       }
     });
-    if (candidates.length === 2 && candidates[0]!.name === candidates[1]!.name) {
-      bad("candidates[1].name", "a name different from candidates[0].name", candidates[1]!.name);
-    }
+    const seen = new Map<string, number>();
+    rc.forEach((c: unknown, i) => {
+      if (!isObject(c) || !isText(c.name)) return;
+      const first = seen.get(c.name);
+      if (first !== undefined) {
+        bad(`candidates[${i}].name`, `a name different from candidates[${first}].name`, c.name);
+      } else seen.set(c.name, i);
+    });
   }
+  const setup = step(raw.setup, "setup");
+  const teardown = step(raw.teardown, "teardown");
 
   const items: string[] = [];
   const ri = raw.items;
@@ -135,8 +210,9 @@ export function parseConfig(raw: unknown): ConfigResult {
   const rawMetric = pick<Metric | "wall-time">(
     "metric",
     d.metric,
-    (v) => v === "wall-time" || METRICS.includes(v as Metric),
-    '"wallMs", "cpuMs" or "peakMemoryBytes"',
+    (v) => typeof v === "string" && (v === "wall-time" || REPORTED_NAME.test(v)),
+    '"wallMs", "cpuMs", "peakMemoryBytes" or the name of a number the command prints as ' +
+      '"BENCH <name>=<number>" (a letter, then letters, digits or _)',
   );
   const metric: Metric = rawMetric === "wall-time" ? "wallMs" : rawMetric;
   const direction = pick<Direction>(
@@ -188,6 +264,13 @@ export function parseConfig(raw: unknown): ConfigResult {
     "a whole number of milliseconds, at least 10",
   );
 
+  const onFailure = pick<OnFailure>(
+    "onFailure",
+    d.onFailure,
+    (v) => v === "stop" || v === "count",
+    '"stop" (a failed run stops the comparison) or "count" (failed runs are counted)',
+  );
+
   let rivals: Rival[] | undefined;
   if (raw.rivals !== undefined) {
     const parsed = parseRivals(raw.rivals);
@@ -197,7 +280,7 @@ export function parseConfig(raw: unknown): ConfigResult {
 
   if (errors.length > 0) return { ok: false, errors };
   const config: Config = {
-    candidates: candidates as [Candidate, Candidate],
+    candidates: candidates as Config["candidates"],
     items,
     metric,
     direction,
@@ -207,8 +290,11 @@ export function parseConfig(raw: unknown): ConfigResult {
     timeoutFactor,
     aaRepeats,
     sampleIntervalMs,
+    onFailure,
   };
   if (seed !== undefined) config.seed = seed;
+  if (setup) config.setup = setup;
+  if (teardown) config.teardown = teardown;
   if (rivals !== undefined) config.rivals = rivals;
   return { ok: true, config };
 }
@@ -277,14 +363,19 @@ export function benchConfigHash(
   return loaded.kind === "agent" ? agentConfigHash(loaded.config) : configHash(loaded.config);
 }
 
+const copyStep = (s: Step): Step => ({ command: s.command, args: [...s.args] });
+
 // Rivals are left out so adding them never changes the hash. Fixed key order with every default filled in, so equal configs hash equally however they're written.
+// Newer keys are added only when set (onFailure only when not the default), so older configs keep their hash.
 export function normaliseConfig(config: Config): Config {
-  const out: Config = {
-    candidates: config.candidates.map((c) => ({
-      name: c.name,
-      command: c.command,
-      args: [...c.args],
-    })) as [Candidate, Candidate],
+  const out = {
+    candidates: config.candidates.map((c) => {
+      const n: Candidate = { name: c.name, command: c.command, args: [...c.args] };
+      if (c.before) n.before = copyStep(c.before);
+      if (c.after) n.after = copyStep(c.after);
+      if (c.version) n.version = { ...copyStep(c.version), contains: c.version.contains };
+      return n;
+    }) as Config["candidates"],
     items: [...config.items],
     metric: config.metric,
     direction: config.direction,
@@ -294,8 +385,11 @@ export function normaliseConfig(config: Config): Config {
     timeoutFactor: config.timeoutFactor,
     aaRepeats: config.aaRepeats,
     sampleIntervalMs: config.sampleIntervalMs,
-  };
+  } as Config;
   if (config.seed !== undefined) out.seed = config.seed;
+  if (config.onFailure === "count") out.onFailure = "count";
+  if (config.setup) out.setup = copyStep(config.setup);
+  if (config.teardown) out.teardown = copyStep(config.teardown);
   return out;
 }
 

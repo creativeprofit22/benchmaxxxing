@@ -38,11 +38,14 @@ async function fakeSlot(opts: RunSlotOptions): Promise<SlotResult> {
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "stdout.txt"), "");
   writeFileSync(join(dir, "stderr.txt"), "boom\n");
-  const wobble = (n++ * 7) % 5;
+  const call = n++;
+  const wobble = (call * 7) % 5;
   const cmd = opts.cmd.join(" ");
+  // "flaky" fails every third call; "mid" takes 85 ms-ish.
+  const failed = cmd.includes("boom") || (cmd.includes("flaky") && call % 3 === 0);
   return {
-    wallMs: (cmd.includes("slow") ? 100 : 70) + wobble,
-    exitCode: cmd.includes("boom") ? 1 : 0,
+    wallMs: (cmd.includes("slow") ? 100 : cmd.includes("mid") ? 85 : 70) + wobble,
+    exitCode: failed ? 1 : 0,
     timedOut: false,
     signal: null,
     peakMemoryBytes: null,
@@ -92,9 +95,13 @@ test("bench run end to end: prints a win and appends one history line", async ()
   const { root, out, deps } = setup(goodConfig);
   expect(await main(["run", "bench.json", "--seed", "42"], deps)).toBe(0);
   expect(out).toHaveLength(1);
-  expect(out[0]).toMatch(
-    /^B is [\d.–]+% faster than A \(sure\)\. Stopped after \d+ of 100 runs\.$/,
+  expect(out[0]).toStartWith("**B is ");
+  expect(out[0]).toContain(
+    "## ⚡ Time\n\n| Item | B | vs A |\n|---|---|---|\n| All items (tested) |",
   );
+  expect(out[0]).toMatch(/\n\nStopped after \d+ of 100 runs\.$/);
+  // No failed runs and the default onFailure: no "Runs that worked" table.
+  expect(out[0]).not.toContain("Runs that worked");
   const lines = history(root);
   expect(lines).toHaveLength(1);
   const parsed = parseConfig(goodConfig);
@@ -110,11 +117,18 @@ test("bench run end to end: prints a win and appends one history line", async ()
       seed: 42,
       candidates: parsed.config.candidates,
       metric: "wallMs",
-      verdict: { category: "win", text: out[0] },
+      verdict: { category: "win" },
       runs: { max: 100, redone: 0, dropped: 0, unknown: 0, tooSmall: 0 },
     },
   });
   const data = lines[0].data;
+  // The history keeps plain sentences; criteria cards read them.
+  expect(data.verdict.text).toMatch(
+    /^B is [\d.–]+% faster than A \(sure\)\. Stopped after \d+ of 100 runs\.$/,
+  );
+  expect(out[0]).toStartWith(`**${data.verdict.text.split(" Stopped")[0]}**`);
+  expect(data.comparisons).toBeUndefined();
+  expect(data.tally).toBeUndefined();
   expect(data.interval.lower).toBeGreaterThan(0);
   expect(data.runs.used).toBeGreaterThanOrEqual(10);
   // A passing run's folder is cleaned up once its line is saved.
@@ -153,8 +167,8 @@ test("a bad config prints every field error and exits 2 without running", async 
   expect(await main(["run", "bench.json"], deps)).toBe(2);
   expect(err).toEqual([
     "bench: bench.json has 3 problems:",
-    "  - color: unknown field, expected one of candidates, items, metric, direction, minEffect, maxRuns, alpha, timeoutFactor, seed, aaRepeats, sampleIntervalMs, rivals",
-    "  - candidates: expected a list of exactly 2 candidates, baseline first, got []",
+    "  - color: unknown field, expected one of candidates, items, metric, direction, minEffect, maxRuns, alpha, timeoutFactor, seed, aaRepeats, sampleIntervalMs, onFailure, setup, teardown, rivals",
+    "  - candidates: expected a list of 2 to 8 candidates, yours last, got []",
     "  - maxRuns: expected a whole number of at least 10, got 5",
   ]);
   expect(existsSync(join(root, ".gg"))).toBe(false);
@@ -463,6 +477,7 @@ test("bench run on an agent config prints a tally and records an agent history l
   expect(out.join("\n")).toContain(
     "Tokens and estimated cost (information only): fixer 200 tokens",
   );
+  expect(out.join("\n")).toContain("## 🤖 Tally (information only)\n\n|  | plain | fixer |");
   const lines = readFileSync(join(root, HISTORY_FILE), "utf8").trim().split("\n");
   expect(lines).toHaveLength(1);
   expect(JSON.parse(lines[0]!).data).toMatchObject({
@@ -470,6 +485,8 @@ test("bench run on an agent config prints a tally and records an agent history l
     seed: 4,
     verdict: { category: "tally" },
   });
+  // History keeps only the sentences, never the table.
+  expect(JSON.parse(lines[0]!).data.verdict.text).not.toContain("|");
 });
 
 test("bench plan refuses an agent config; a bad agent config exits 2", async () => {
@@ -521,4 +538,32 @@ test("bench loop usage and config errors exit 2 without asking anything", async 
   );
   expect(asked).toBe(0);
   expect(USAGE).toContain("bench loop <loop.json>");
+});
+
+test("three candidates in count mode: tables with runs that worked, comparisons and tally in history", async () => {
+  const { root, out, deps } = setup({
+    candidates: [
+      { name: "A", command: "bun", args: ["-e", "slow"] },
+      { name: "M", command: "bun", args: ["-e", "mid"] },
+      { name: "B", command: "bun", args: ["-e", "fast flaky"] },
+    ],
+    items: ["one", "two"],
+    maxRuns: 100,
+    aaRepeats: 0,
+    onFailure: "count",
+  });
+  n = 0;
+  expect(await main(["run", "bench.json", "--seed", "3"], deps)).toBe(0);
+  const text = out[0]!;
+  expect(text).toContain("| Item | B | vs A | vs M |");
+  expect(text).toContain("## ✅ Runs that worked\n\n| Item | A | M | B |");
+  expect(text).toMatch(/\| 🏆 Score \| (\d+) of \1 \| (\d+) of \2 \| \d+ of \d+ \|/);
+  expect(text).toContain("Fast but wrong? B failed");
+  expect(text).toContain("vs A: Stopped after");
+  const [line] = history(root);
+  expect(line.data.verdict.category).toBe("win");
+  expect(line.data.verdict.text).toMatch(/^B is .+ than A \(sure\)\. .*B is .+ than M \(sure\)\./);
+  expect(line.data.comparisons.map((c: { rival: string }) => c.rival)).toEqual(["A", "M"]);
+  expect(line.data.tally.B.one.failed).toBeGreaterThan(0);
+  expect(line.data.tally.A.one.failed).toBe(0);
 });

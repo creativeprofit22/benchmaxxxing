@@ -35,7 +35,7 @@ import {
 import { busyBetween, osLoadSource, type LoadSource } from "../run/load.ts";
 import { runsDir, withRun } from "../run/retention.ts";
 import { compare, succeeded } from "./compare.ts";
-import type { Config } from "./config.ts";
+import type { Candidate, Config } from "./config.ts";
 import { explain, type Outcome } from "./explain.ts";
 import type { LoopConfig } from "./loop-config.ts";
 import { logCleanup, newRunId, type RunContext } from "./run.ts";
@@ -43,6 +43,27 @@ import { logCleanup, newRunId, type RunContext } from "./run.ts";
 export const ATTEMPT_KIND = "loop-attempt";
 export const ATTEMPT_SCHEMA = 1;
 export const HYPOTHESIS_FILE = ".bench-hypothesis";
+
+// Best against one attempt: the bench config's first command (and its before/after steps) on both
+// sides, each in its own worktree.
+export function loopBenchConfig(
+  bench: Config,
+  items: string[],
+  best: string,
+  worktree: string,
+  n: number,
+): Config {
+  const [A] = bench.candidates;
+  const side = (name: string, cwd: string): Candidate => ({
+    name,
+    command: A.command,
+    args: A.args,
+    cwd,
+    ...(A.before ? { before: A.before } : {}),
+    ...(A.after ? { after: A.after } : {}),
+  });
+  return { ...bench, items, candidates: [side("best", best), side(`attempt-${n}`, worktree)] };
+}
 export const BUSY_PERCENT = 50;
 const RECENT_LINES = 5;
 
@@ -267,17 +288,8 @@ export async function executeLoop(
     n: number,
     stage: "tuning" | "held-out",
   ): Promise<Outcome> => {
-    const [A] = config.benchConfig.candidates;
-    const benchConfig: Config = {
-      ...config.benchConfig,
-      items,
-      candidates: [
-        { name: "best", command: A.command, args: A.args, cwd: best },
-        { name: `attempt-${n}`, command: A.command, args: A.args, cwd: worktree },
-      ],
-    };
     return compare({
-      config: benchConfig,
+      config: loopBenchConfig(config.benchConfig, items, best, worktree, n),
       seed: seedFrom(`${seed}:${stage}:${n}`),
       runSlot: (slot) => ctx.runSlot({ ...slot, slot: `attempt-${n}/${stage}/${slot.slot}` }),
       load: deps.load,

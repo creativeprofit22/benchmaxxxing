@@ -430,3 +430,223 @@ test("with fewer items than minTasks the prune hook never runs", async () => {
   });
   expect(o.pruned).toBeUndefined();
 });
+
+const three = (over: Partial<Config> = {}): Config =>
+  config({
+    candidates: [
+      { name: "pw", command: "pw", args: [] },
+      { name: "ab", command: "ab", args: [] },
+      { name: "me", command: "me", args: [] },
+    ],
+    ...over,
+  });
+
+test("three candidates: yours (last) is compared with each rival, each with its own answer", async () => {
+  const { compareAll } = await import("./compare.ts");
+  const { runSlot } = fakeRunner({
+    pw: (n) => 100 + wobble(n),
+    ab: (n) => 60 + wobble(n),
+    me: (n) => 80 + wobble(n),
+  });
+  const r = await compareAll({ config: three(), seed: 5, runSlot, load: idle, sleep: noSleep });
+  expect(r.outcomes.map((o) => [o.baseline, o.candidate, o.category])).toEqual([
+    ["pw", "me", "win"],
+    ["ab", "me", "loss"],
+  ]);
+  // Medians per candidate and item, for every built-in reading.
+  expect(r.medians.me!.a!.wallMs).toBeGreaterThan(79);
+  expect(r.medians.ab!.b!.peakMemoryBytes).toBe(1000);
+  expect(r.tally.me!.a!.failed).toBe(0);
+  expect(r.tally.me!.a!.runs).toBeGreaterThan(0);
+});
+
+test("count mode: failed runs are tallied and left out instead of stopping", async () => {
+  const { compareAll } = await import("./compare.ts");
+  const { runSlot } = fakeRunner(
+    { old: (n) => 100 + wobble(n), new: (n) => 80 + wobble(n) },
+    {},
+    { new: (n) => (n % 4 === 0 ? { exitCode: 1 } : {}) },
+  );
+  const r = await compareAll({
+    config: config({ onFailure: "count" }),
+    seed: 6,
+    runSlot,
+    load: idle,
+    sleep: noSleep,
+  });
+  expect(r.outcomes[0]!.category).toBe("win");
+  const cells = Object.values(r.tally.new!);
+  expect(cells.reduce((s, c) => s + c.failed, 0)).toBeGreaterThan(0);
+  expect(Object.values(r.tally.old!).reduce((s, c) => s + c.failed, 0)).toBe(0);
+  // A run that could not start still stops the comparison.
+  const broken = fakeRunner(
+    { old: () => 100, new: () => 80 },
+    {},
+    { new: () => ({ exitCode: null }) },
+  );
+  const stopped = await compareAll({
+    config: config({ onFailure: "count" }),
+    seed: 6,
+    runSlot: broken.runSlot,
+    load: idle,
+    sleep: noSleep,
+  });
+  expect(stopped.outcomes[0]!.category).toBe("failed");
+  expect(stopped.outcomes[0]!.failure!.detail).toBe("could not start");
+});
+
+test("a reported metric is compared from the BENCH numbers, not wall time", async () => {
+  const { compareAll } = await import("./compare.ts");
+  const { runSlot, calls } = fakeRunner(
+    { old: () => 50, new: () => 500 },
+    {},
+    {
+      old: (n) => ({ reported: { actionMs: 20 + wobble(n) } }),
+      new: (n) => ({ reported: { actionMs: 10 + wobble(n) } }),
+    },
+  );
+  const r = await compareAll({
+    config: config({ metric: "actionMs" }),
+    seed: 7,
+    runSlot,
+    load: idle,
+    sleep: noSleep,
+  });
+  expect(r.outcomes[0]!.category).toBe("win");
+  expect(r.medians.new!.a!.actionMs).toBeLessThan(15);
+  expect(calls.every((c) => c.reported === true)).toBe(true);
+});
+
+test("setup, version checks and teardown: a mismatch stops before measuring, teardown still runs", async () => {
+  const { compareAll } = await import("./compare.ts");
+  const { mkdtempSync, writeFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const dir = mkdtempSync(join(tmpdir(), "bmx-version-"));
+  const out = join(dir, "out.txt");
+  writeFileSync(out, "Version 1.66.0\n");
+  const seen: string[] = [];
+  const runSlot = async (opts: SlotCall): Promise<SlotResult> => {
+    seen.push(String(opts.slot));
+    return {
+      wallMs: 10,
+      exitCode: 0,
+      timedOut: false,
+      signal: null,
+      peakMemoryBytes: 1,
+      cpuMs: 1,
+      cpuScope: "tree",
+      stdoutPath: opts.slot === "version-0" ? out : join(dir, "none.txt"),
+      stderrPath: join(dir, "none-err.txt"),
+    };
+  };
+  const r = await compareAll({
+    config: config({
+      setup: { command: "s", args: [] },
+      teardown: { command: "t", args: [] },
+      candidates: [
+        {
+          name: "old",
+          command: "old",
+          args: [],
+          version: { command: "v", args: [], contains: "1.65.0" },
+        },
+        { name: "new", command: "new", args: [] },
+      ],
+    }),
+    seed: 1,
+    runSlot,
+    load: idle,
+    sleep: noSleep,
+  });
+  expect(seen).toEqual(["setup", "version-0", "teardown"]);
+  expect(r.outcomes[0]!.category).toBe("failed");
+  const { explain } = await import("./explain.ts");
+  expect(explain(r.outcomes[0]!)).toStartWith(
+    'No answer: old\'s version check printed "Version 1.66.0", expected "1.65.0".',
+  );
+  expect(r.versions).toEqual({ old: "Version 1.66.0" });
+  const { rmSync } = await import("node:fs");
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test("a failing before step stops the run with a named reason; a failing teardown is only a warning", async () => {
+  const { compareAll } = await import("./compare.ts");
+  const { runSlot, calls } = fakeRunner(
+    { old: () => 100, new: () => 80, warm: () => 1, down: () => 1 },
+    { warm: 2, down: 3 },
+  );
+  const r = await compareAll({
+    config: config({
+      teardown: { command: "down", args: [] },
+      candidates: [
+        { name: "old", command: "old", args: [] },
+        { name: "new", command: "new", args: [], before: { command: "warm", args: ["{item}"] } },
+      ],
+    }),
+    seed: 2,
+    runSlot,
+    load: idle,
+    sleep: noSleep,
+  });
+  const o = r.outcomes[0]!;
+  expect(o.category).toBe("failed");
+  expect(o.failure!.candidate).toBe("new");
+  expect(o.failure!.detail).toBe('before step "warm {item}" exited with code 2');
+  const warm = calls.find((c) => c.cmd[0] === "warm")!;
+  expect(warm.env).toEqual({ BENCH_ITEM: warm.cmd[1]!, BENCH_CANDIDATE: "new" });
+  expect(r.warnings).toEqual([
+    'Warning: teardown "down" exited with code 3; its error output is in /runs/teardown/stderr.txt.',
+  ]);
+});
+
+test("before and after steps run around every run of their candidate only", async () => {
+  const { compareAll } = await import("./compare.ts");
+  const { runSlot, calls } = fakeRunner({
+    old: (n) => 100 + wobble(n),
+    new: (n) => 80 + wobble(n),
+    pre: () => 1,
+    post: () => 1,
+  });
+  await compareAll({
+    config: config({
+      candidates: [
+        { name: "old", command: "old", args: [] },
+        {
+          name: "new",
+          command: "new",
+          args: [],
+          before: { command: "pre", args: [] },
+          after: { command: "post", args: [] },
+        },
+      ],
+    }),
+    seed: 3,
+    runSlot,
+    load: idle,
+    sleep: noSleep,
+  });
+  const order = calls.map((c) => c.cmd[0]);
+  const news = order.filter((c) => c === "new").length;
+  expect(order.filter((c) => c === "pre").length).toBe(news);
+  expect(order.filter((c) => c === "post").length).toBe(news);
+  order.forEach((c, i) => {
+    if (c === "new") {
+      expect(order[i - 1]).toBe("pre");
+      expect(order[i + 1]).toBe("post");
+    }
+  });
+});
+
+test("a comparison that has its answer stops counting runs while another one goes on", async () => {
+  const { compareAll } = await import("./compare.ts");
+  const { runSlot } = fakeRunner({
+    pw: (n) => 200 + wobble(n),
+    ab: (n) => 80 + ((n * 37) % 41) - 20,
+    me: (n) => 80 + ((n * 53) % 41) - 20,
+  });
+  const r = await compareAll({ config: three(), seed: 5, runSlot, load: idle, sleep: noSleep });
+  const [pw, ab] = r.outcomes;
+  expect(pw!.category).toBe("win");
+  expect(ab!.runs.used).toBeGreaterThan(pw!.runs.used);
+});

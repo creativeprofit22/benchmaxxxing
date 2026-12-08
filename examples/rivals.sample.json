@@ -1,0 +1,40 @@
+{
+  "candidates": [
+    {
+      "name": "spread",
+      "command": "bun",
+      "args": [
+        "-e",
+        "const t = performance.now(); [...'{item}'.repeat(20000)].join(''); console.log('BENCH workMs=' + (performance.now() - t))"
+      ],
+      "version": { "command": "bun", "args": ["--version"], "contains": "1." }
+    },
+    {
+      "name": "concat",
+      "command": "bun",
+      "args": [
+        "-e",
+        "const t = performance.now(); let s = ''; for (const c of '{item}'.repeat(20000)) s += c; console.log('BENCH workMs=' + (performance.now() - t))"
+      ],
+      "after": { "command": "bun", "args": ["-e", "0"] }
+    },
+    {
+      "name": "split",
+      "command": "bun",
+      "args": [
+        "-e",
+        "const t = performance.now(); '{item}'.repeat(20000).split('').join(''); console.log('BENCH workMs=' + (performance.now() - t))"
+      ],
+      "before": { "command": "bun", "args": ["-e", "0"] }
+    }
+  ],
+  "items": ["ab", "xyz"],
+  "metric": "workMs",
+  "direction": "lower",
+  "minEffect": 0.05,
+  "maxRuns": 200,
+  "onFailure": "count",
+  "setup": { "command": "bun", "args": ["--version"] },
+  "teardown": { "command": "bun", "args": ["-e", "0"] },
+  "seed": 1
+}

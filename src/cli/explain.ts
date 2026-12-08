@@ -25,7 +25,8 @@ export type Outcome = {
   // The smallest difference that matters, after raising it to the A/A noise.
   minEffect: number;
   runs: RunCounts;
-  failure?: { candidate: string; detail: string; stderrPath: string };
+  // text, when set, is the whole sentence (version checks word it themselves).
+  failure?: { candidate: string; detail: string; stderrPath: string; text?: string };
   // Set when the candidate was dropped early as clearly worse, item by item.
   pruned?: string;
 };
@@ -46,7 +47,7 @@ function range(a: number, b: number): string {
   return lo === hi ? `about ${lo}%` : `${lo}–${hi}%`;
 }
 
-const RESOURCE: Record<Exclude<Metric, "wallMs">, string> = {
+const RESOURCE: Record<string, string> = {
   cpuMs: "CPU time",
   peakMemoryBytes: "memory",
 };
@@ -64,6 +65,16 @@ function terms(o: Outcome) {
     };
   }
   const noun = RESOURCE[o.metric];
+  // A number the command reports itself: "B is 20% lower on actionMs than A".
+  if (noun === undefined) {
+    return {
+      verb: "is",
+      better: lower ? "lower" : "higher",
+      worse: lower ? "higher" : "lower",
+      noun: ` on ${o.metric}`,
+      same: `score the same on ${o.metric}`,
+    };
+  }
   return {
     verb: "uses",
     better: lower ? "less" : "more",
@@ -73,7 +84,7 @@ function terms(o: Outcome) {
   };
 }
 
-function headline(o: Outcome): string {
+export function headline(o: Outcome): string {
   const A = o.baseline;
   const B = o.candidate;
   const { verb, better, worse, noun, same } = terms(o);
@@ -100,6 +111,7 @@ function headline(o: Outcome): string {
         : `No answer: the machine is too noisy, because ${A} run against itself already looked different. Close heavy programs and try again.`;
     case "failed": {
       const f = o.failure;
+      if (f?.text) return f.text;
       return f
         ? `No answer: ${f.candidate} ${f.detail}. Its error output is in ${f.stderrPath}.`
         : "No answer: a candidate failed.";
@@ -107,16 +119,39 @@ function headline(o: Outcome): string {
   }
 }
 
-export function explain(o: Outcome): string {
-  const parts = [headline(o)];
-  if (o.pruned) parts.push(`Dropped early: ${o.candidate} was ${o.pruned}.`);
+// The sentences after the headline: own (pruned, where it stopped) and shared by every comparison
+// of one run (re-done, skipped and left-out runs).
+export function explainParts(o: Outcome): { own: string[]; shared: string[] } {
+  const own: string[] = [];
+  const shared: string[] = [];
+  if (o.pruned) own.push(`Dropped early: ${o.candidate} was ${o.pruned}.`);
   const verdict = VERDICT_CATEGORIES.includes(o.category);
-  if (verdict) parts.push(`Stopped after ${count(o.runs.used)} of ${runs(o.runs.max)}.`);
-  if (o.runs.redone > 0) parts.push(redoneText(o.runs.redone));
+  if (verdict) own.push(`Stopped after ${count(o.runs.used)} of ${runs(o.runs.max)}.`);
+  if (o.runs.redone > 0) shared.push(redoneText(o.runs.redone));
   if (verdict && o.runs.dropped > 0) {
-    parts.push(`${runs(o.runs.dropped)} skipped because the machine stayed busy.`);
+    shared.push(`${runs(o.runs.dropped)} skipped because the machine stayed busy.`);
   }
-  parts.push(...leftOutText(o.runs, o.metric));
+  shared.push(...leftOutText(o.runs, o.metric));
+  return { own, shared };
+}
+
+export function explain(o: Outcome): string {
+  const { own, shared } = explainParts(o);
+  return [headline(o), ...own, ...shared].join(" ");
+}
+
+// Several comparisons of one run: each headline and stop, then the shared notes once.
+export function explainAll(outcomes: readonly Outcome[]): string {
+  const first = outcomes[0]!;
+  // A shared failure or noisy machine reads the same for every rival; say it once.
+  if (
+    outcomes.every((o) => o.category === first.category && !VERDICT_CATEGORIES.includes(o.category))
+  ) {
+    return explain(first);
+  }
+  const parts: string[] = [];
+  for (const o of outcomes) parts.push(headline(o), ...explainParts(o).own);
+  parts.push(...explainParts(first).shared);
   return parts.join(" ");
 }
 
@@ -124,7 +159,7 @@ const redoneText = (n: number) => `${runs(n)} re-done because the machine was bu
 
 function leftOutText(counts: Pick<RunCounts, "unknown" | "tooSmall">, metric: Metric): string[] {
   const parts: string[] = [];
-  const what = metric === "wallMs" ? "time" : RESOURCE[metric];
+  const what = metric === "wallMs" ? "time" : (RESOURCE[metric] ?? metric);
   if (counts.unknown > 0) {
     const were = counts.unknown === 1 ? "was" : "were";
     parts.push(`${runs(counts.unknown)} had no ${what} reading and ${were} left out.`);

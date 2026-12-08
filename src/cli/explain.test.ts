@@ -175,3 +175,32 @@ test("a pruned loss says it was dropped early and why", () => {
     "B is slower than A (sure). Dropped early: B was clearly worse after 6 tasks (p 0.0156). Stopped after 12 of 1,000 runs.",
   );
 });
+
+test("a reported metric reads as lower or higher on its name", async () => {
+  const { explainAll } = await import("./explain.ts");
+  const o: Outcome = { ...base, metric: "actionMs", runs: { ...base.runs, redone: 0, unknown: 2 } };
+  expect(explain(o)).toBe(
+    "B is 18–24% lower on actionMs than A (sure). Stopped after 140 of 1,000 runs. 2 runs had no actionMs reading and were left out.",
+  );
+  expect(explain({ ...o, category: "even" })).toStartWith(
+    "B and A score the same on actionMs: any difference is under 2% (sure).",
+  );
+  // Several rivals: each headline and stop, shared notes once.
+  expect(explainAll([o, { ...o, baseline: "C", category: "even" }])).toBe(
+    "B is 18–24% lower on actionMs than A (sure). Stopped after 140 of 1,000 runs. B and C score the same on actionMs: any difference is under 2% (sure). Stopped after 140 of 1,000 runs. 2 runs had no actionMs reading and were left out.",
+  );
+});
+
+test("a failure shared by every comparison is said once", async () => {
+  const { explainAll } = await import("./explain.ts");
+  const f: Outcome = {
+    ...base,
+    category: "failed",
+    interval: null,
+    runs: { ...base.runs, redone: 0 },
+    failure: { candidate: "B", detail: "exited with code 1", stderrPath: "e.txt" },
+  };
+  expect(explainAll([f, { ...f, baseline: "C" }])).toBe(
+    "No answer: B exited with code 1. Its error output is in e.txt.",
+  );
+});

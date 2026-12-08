@@ -167,3 +167,46 @@ test("the sample loop config loads", () => {
   expect(r.config.tuning).toEqual(["ab"]);
   expect(r.config.heldOut).toEqual(["xyz"]);
 });
+
+test("bench configs using count mode, setup, teardown or version checks are refused", () => {
+  const dir = project();
+  writeFileSync(
+    join(dir, "fancy.json"),
+    JSON.stringify({
+      candidates: [
+        {
+          name: "best",
+          command: "bun",
+          args: ["run.ts"],
+          version: { command: "bun", args: ["-v"], contains: "1" },
+        },
+        { name: "attempt", command: "bun", args: ["run.ts"] },
+      ],
+      items: ["a", "b", "c"],
+      onFailure: "count",
+      setup: { command: "bun", args: ["setup.ts"] },
+      teardown: { command: "bun", args: ["down.ts"] },
+    }),
+  );
+  const r = parse({ bench: "fancy.json" }, dir);
+  expect(r.ok ? [] : r.errors).toEqual([
+    'bench: "fancy.json" uses "onFailure": "count", "setup", "teardown", a candidate "version" check, which bench loop does not support; remove them from the bench config (use the loop config\'s own setup to prepare each worktree)',
+  ]);
+  // before/after steps are fine: the loop runs them on both sides.
+  writeFileSync(
+    join(dir, "steps.json"),
+    JSON.stringify({
+      candidates: [
+        {
+          name: "best",
+          command: "bun",
+          args: ["run.ts"],
+          before: { command: "bun", args: ["warm.ts"] },
+        },
+        { name: "attempt", command: "bun", args: ["run.ts"] },
+      ],
+      items: ["a", "b", "c"],
+    }),
+  );
+  expect(parse({ bench: "steps.json" }, dir).ok).toBe(true);
+});

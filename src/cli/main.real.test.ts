@@ -43,13 +43,15 @@ test("bench run on two real bun -e candidates says the no-op wins and records it
     err: () => {},
   });
   expect(code).toBe(0);
-  expect(out[0]).toStartWith("noop is ");
-  expect(out[0]).toContain("faster than sleepy (sure).");
+  expect(out[0]).toStartWith("**noop is ");
+  expect(out[0]).toContain("faster than sleepy (sure).**");
+  expect(out[0]).toContain("| Item | noop | vs sleepy |");
   const lines = readFileSync(join(root, HISTORY_FILE), "utf8").trim().split("\n");
   expect(lines).toHaveLength(1);
   const { kind, data } = JSON.parse(lines[0]!);
   expect(kind).toBe("history-line");
-  expect(data.verdict).toEqual({ category: "win", text: out[0] });
+  expect(data.verdict.category).toBe("win");
+  expect(data.verdict.text).toMatch(/^noop is .+ faster than sleepy \(sure\)\. Stopped after/);
   expect(data.seed).toBe(11);
   // The temp folder is normally outside any git repository.
   expect(data.commit === null || /^[0-9a-f]{40,64}$/.test(data.commit)).toBe(true);
@@ -75,7 +77,7 @@ test("bin/bench.ts exits 2 and names the bad field", async () => {
   });
   const stderr = proc.stderr.toString();
   expect(proc.exitCode).toBe(2);
-  expect(stderr).toContain("  - candidates: expected a list of exactly 2 candidates");
+  expect(stderr).toContain("  - candidates: expected a list of 2 to 8 candidates");
   expect(stderr).toContain('  - direction: expected "lower" or "higher", got "up"');
   expect(existsSync(join(root, ".gg"))).toBe(false);
 });

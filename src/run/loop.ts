@@ -41,11 +41,17 @@ export async function runSlots<R>({
   maxRequeues = 3,
   beforeGapMs = 100,
   onKept,
+  prepare,
+  finish,
 }: LoopOptions & {
   slots: readonly Slot[];
   runOne: (slot: Slot) => Promise<SlotRun<R>>;
   // Called as each result is kept, before the next slot runs.
   onKept?: (kept: KeptResult<R>) => void;
+  // Untimed steps around each run (a build, a cache wipe); outside the busy windows so their
+  // own load never makes the machine look busy.
+  prepare?: (slot: Slot) => Promise<void>;
+  finish?: (slot: Slot, result: R) => Promise<void>;
 }): Promise<LoopOutcome<R>> {
   if (!(threshold >= 0 && threshold <= 100))
     throw new RangeError(`threshold must be 0-100, got ${threshold}`);
@@ -57,12 +63,14 @@ export async function runSlots<R>({
   const out: LoopOutcome<R> = { results: [], disturbed: [], dropped: [] };
   for (let i = 0; i < queue.length; i++) {
     const { slot, attempt } = queue[i]!;
+    await prepare?.(slot);
     const t0 = load.snapshot();
     await sleep(beforeGapMs);
     const t1 = load.snapshot();
     const beforeBusy = busyBetween(t0, t1);
     const { result, cpuMs } = await runOne(slot);
     const duringBusy = busyBetween(t1, load.snapshot(), cpuMs);
+    await finish?.(slot, result);
     // A busy machine taints any outcome, timeouts and failures included; on an idle one they count.
     if (beforeBusy <= threshold && duringBusy <= threshold) {
       const kept = { slot, result, attempt };

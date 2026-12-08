@@ -160,7 +160,23 @@ export function parseLoopConfig(
     if (!loaded.ok) for (const e of loaded.errors) errors.push(`bench (${raw.bench}): ${e}`);
     else if (loaded.kind === "agent") {
       errors.push(`bench: "${raw.bench}" is an agent config; the loop needs a command config`);
-    } else benchConfig = loaded.config;
+    } else {
+      benchConfig = loaded.config;
+      // The loop runs the bench config's first command on both sides with its own setup and
+      // keeps going on any failure, so these bench run features have no place here.
+      const refused: string[] = [];
+      if (benchConfig.onFailure === "count") refused.push('"onFailure": "count"');
+      if (benchConfig.setup) refused.push('"setup"');
+      if (benchConfig.teardown) refused.push('"teardown"');
+      if (benchConfig.candidates.some((c) => c.version))
+        refused.push('a candidate "version" check');
+      if (refused.length > 0) {
+        errors.push(
+          `bench: "${raw.bench}" uses ${refused.join(", ")}, which bench loop does not support; ` +
+            "remove them from the bench config (use the loop config's own setup to prepare each worktree)",
+        );
+      }
+    }
   }
 
   const heldOut: string[] = [];

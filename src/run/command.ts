@@ -1,8 +1,9 @@
 // Runs one schedule slot as a process: times it, records exit code and output files,
 // and kills the whole process tree on timeout.
 import { spawn, spawnSync } from "node:child_process";
-import { appendFileSync, closeSync, mkdirSync, openSync } from "node:fs";
+import { appendFileSync, closeSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { parseReported } from "../core/reported.ts";
 import { median } from "../core/stats.ts";
 import { runsDir } from "./retention.ts";
 import { DEFAULT_INTERVAL_MS, samplePeakMemory, type CpuScope, type Sampler } from "./sampler.ts";
@@ -43,23 +44,34 @@ export type SlotResult = {
   cpuScope: CpuScope | null;
   stdoutPath: string;
   stderrPath: string;
+  // `BENCH name=value` lines from stdout; only read when RunSlotOptions.reported is set.
+  reported?: Record<string, number>;
 };
 
-export type Metric = "wallMs" | "cpuMs" | "peakMemoryBytes";
+export const BUILTIN_METRICS = ["wallMs", "cpuMs", "peakMemoryBytes"] as const;
+export type BuiltinMetric = (typeof BUILTIN_METRICS)[number];
+// A built-in reading, or any other name the command reports itself on stdout.
+export type Metric = string;
+export const isBuiltinMetric = (m: string): m is BuiltinMetric =>
+  (BUILTIN_METRICS as readonly string[]).includes(m);
+
+export type Readings = Partial<Pick<SlotResult, BuiltinMetric | "reported">>;
 
 // The chosen metric's value; "too-small" when it read 0 (e.g. CPU time under Windows' ~15.6 ms step),
 // which no ratio can use, and "missing" when there was no reading at all.
-export function metricReading(
-  r: Partial<Pick<SlotResult, Metric>>,
-  metric: Metric,
-): number | "missing" | "too-small" {
+// A reported number must be above 0; anything else counts as no reading.
+export function metricReading(r: Readings, metric: Metric): number | "missing" | "too-small" {
+  if (!isBuiltinMetric(metric)) {
+    const v = r.reported?.[metric];
+    return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : "missing";
+  }
   const v = r[metric];
   if (typeof v !== "number" || !Number.isFinite(v) || v < 0) return "missing";
   return v === 0 ? "too-small" : v;
 }
 
 // The chosen metric's value, or null when it is missing or too small to use.
-export function metricValue(r: Partial<Pick<SlotResult, Metric>>, metric: Metric): number | null {
+export function metricValue(r: Readings, metric: Metric): number | null {
   const v = metricReading(r, metric);
   return typeof v === "number" ? v : null;
 }
@@ -76,7 +88,17 @@ export type RunSlotOptions = {
   root?: string;
   // How often memory is sampled; defaults to 50 ms.
   sampleIntervalMs?: number;
+  // Read `BENCH name=value` lines from stdout into SlotResult.reported.
+  reported?: boolean;
 };
+
+function readReported(path: string): Record<string, number> {
+  try {
+    return parseReported(readFileSync(path, "utf8"));
+  } catch {
+    return {};
+  }
+}
 
 function killTree(pid: number): void {
   if (process.platform === "win32") {
@@ -133,6 +155,7 @@ export function runSlot(opts: RunSlotOptions): Promise<SlotResult> {
           cpuScope: m?.cpuScope ?? null,
           stdoutPath,
           stderrPath,
+          ...(opts.reported ? { reported: readReported(stdoutPath) } : {}),
         }),
       );
     };

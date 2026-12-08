@@ -9,17 +9,18 @@ import { checkNoise } from "../run/aa.ts";
 import {
   metricReading,
   runSlot as realRunSlot,
-  slotTimeoutMs,
   type RunSlotOptions,
   type SlotResult,
 } from "../run/command.ts";
 import type { LoadSource } from "../run/load.ts";
-import { runSlots, type KeptResult, type SlotRun } from "../run/loop.ts";
+import { runSlots } from "../run/loop.ts";
 import { withRun } from "../run/retention.ts";
 import { buildSchedule } from "../run/schedule.ts";
-import { commandFor, describeFailure, relativeGain, succeeded, WARMUP_REPEATS } from "./compare.ts";
-import type { Candidate, Config } from "./config.ts";
+import { relativeGain, WARMUP_REPEATS } from "./compare.ts";
+import type { Config } from "./config.ts";
 import { count, percent, runNotes } from "./explain.ts";
+import { createRunner, prepareRun, succeeded, teardownRun } from "./runner.ts";
+import { mdTable } from "./table.ts";
 import { logCleanup, newRunId } from "./run.ts";
 
 export const PILOT_RUNS = 30;
@@ -41,8 +42,12 @@ export type PilotOptions = {
 export type PilotData = {
   // Candidate name -> item -> metric values of the good measured runs.
   values: Record<string, Record<string, number[]>>;
-  // Paired relative differences (same repeat and item on both sides), as bench run computes them.
+  // Paired relative differences of yours (last) against the first candidate, as bench run computes them.
   diffs: number[];
+  // Every rival's paired differences against yours; with 2 candidates only the first rival's.
+  pairs?: Record<string, number[]>;
+  // onFailure "count": candidate -> measured runs and failed runs (left out of the spread).
+  failed?: Record<string, { runs: number; failed: number }>;
   // Same-vs-same noise from the A/A check; 0 when aaRepeats is 0.
   noise: number;
   redone: number;
@@ -53,9 +58,7 @@ export type PilotData = {
 export type Pilot =
   | ({ kind: "ok" } & PilotData)
   | { kind: "too-noisy"; reason: string }
-  | { kind: "failed"; candidate: string; detail: string; stderrPath: string };
-
-type Run = SlotResult & { timeoutMs: number };
+  | { kind: "failed"; candidate: string; detail: string; stderrPath: string; text?: string };
 
 const dropped = (n: number) => `${n} run(s) dropped because the machine stayed busy`;
 
@@ -66,134 +69,148 @@ export const pilotSize = (runs: number, items: number): number =>
 
 export async function runPilot(opts: PilotOptions): Promise<Pilot> {
   const { config, seed } = opts;
-  const [A, B] = config.candidates;
+  const cands = config.candidates;
+  const A = cands[0];
+  const yours = cands[cands.length - 1]!;
+  const rivals = cands.slice(0, -1);
   const loop = { load: opts.load, sleep: opts.sleep };
-  const wall = new Map<string, number[]>([
-    [A.name, []],
-    [B.name, []],
-  ]);
-  let failure: { result: Run; pilot: Extract<Pilot, { kind: "failed" }> } | undefined;
-  let slotNo = 0;
-
-  const runCandidate = async (
-    c: Candidate,
-    item: string,
-    prefix: string,
-  ): Promise<SlotRun<Run>> => {
-    if (failure) return { result: failure.result };
-    const timeoutMs = slotTimeoutMs({ pilotMs: wall.get(c.name)!, factor: config.timeoutFactor });
-    const result = await opts.runSlot({
-      cmd: commandFor(c, item),
-      env: { BENCH_ITEM: item },
-      timeoutMs,
-      slot: `${prefix}${String(slotNo++).padStart(4, "0")}`,
-      sampleIntervalMs: config.sampleIntervalMs,
-    });
-    return { result: { ...result, timeoutMs }, cpuMs: result.cpuMs ?? undefined };
+  const runner = createRunner(config, opts.runSlot);
+  const failed = (): Extract<Pilot, { kind: "failed" }> | undefined => {
+    const f = runner.failure();
+    return f ? { kind: "failed", ...f } : undefined;
   };
 
-  const keep = (name: string, { result }: KeptResult<Run>) => {
-    if (failure) return;
-    if (succeeded(result)) wall.get(name)!.push(result.wallMs);
-    else {
-      failure = {
-        result,
-        pilot: {
-          kind: "failed",
-          candidate: name,
-          detail: describeFailure(result, result.timeoutMs),
-          stderrPath: result.stderrPath,
-        },
-      };
+  const prepared = await prepareRun(config, opts.runSlot);
+  try {
+    if (!prepared.ok) return { kind: "failed", ...prepared.failure };
+    let noise = 0;
+    let redone = 0;
+    let unknown = 0;
+    let tooSmall = 0;
+    if (config.aaRepeats > 0) {
+      const aa = await checkNoise({
+        ...loop,
+        baseline: A.name,
+        items: config.items,
+        repeats: config.aaRepeats,
+        warmupRepeats: WARMUP_REPEATS,
+        seed: seedFrom(`${seed}:aa`),
+        metric: config.metric,
+        runOne: (slot) => runner.run(A, slot.item, "aa-"),
+        onKept: (kept) => runner.keep(A.name, kept, false),
+        ...runner.hooks(() => A),
+      });
+      if (failed()) return failed()!;
+      if (!aa.ok) return { kind: "too-noisy", reason: aa.reason };
+      noise = aa.noise;
+      redone += aa.disturbed - aa.dropped;
+      unknown += aa.unknown;
+      tooSmall += aa.tooSmall;
     }
-  };
 
-  let noise = 0;
-  let redone = 0;
-  let unknown = 0;
-  let tooSmall = 0;
-  if (config.aaRepeats > 0) {
-    const aa = await checkNoise({
+    const byName = new Map(cands.map((c) => [c.name, c]));
+    const out = await runSlots({
       ...loop,
-      baseline: A.name,
-      items: config.items,
-      repeats: config.aaRepeats,
-      warmupRepeats: WARMUP_REPEATS,
-      seed: seedFrom(`${seed}:aa`),
-      metric: config.metric,
-      runOne: (slot) => runCandidate(A, slot.item, "aa-"),
-      onKept: (kept) => keep(A.name, kept),
+      slots: buildSchedule({
+        candidates: cands.map((c) => c.name),
+        items: config.items,
+        repeats: pilotSize(opts.runs, config.items.length) / config.items.length,
+        warmupRepeats: WARMUP_REPEATS,
+        seed,
+      }),
+      runOne: (slot) => runner.run(byName.get(slot.candidate)!, slot.item, ""),
+      onKept: (kept) => runner.keep(kept.slot.candidate, kept, true),
+      ...runner.hooks((slot) => byName.get(slot.candidate)!),
     });
-    if (failure) return failure.pilot;
-    if (!aa.ok) return { kind: "too-noisy", reason: aa.reason };
-    noise = aa.noise;
-    redone += aa.disturbed - aa.dropped;
-    unknown += aa.unknown;
-    tooSmall += aa.tooSmall;
-  }
+    if (failed()) return failed()!;
+    if (out.dropped.length > 0) return { kind: "too-noisy", reason: dropped(out.dropped.length) };
+    redone += out.disturbed.length;
 
-  const byName = new Map([
-    [A.name, A],
-    [B.name, B],
-  ]);
-  const out = await runSlots({
-    ...loop,
-    slots: buildSchedule({
-      candidates: [A.name, B.name],
-      items: config.items,
-      repeats: pilotSize(opts.runs, config.items.length) / config.items.length,
-      warmupRepeats: WARMUP_REPEATS,
-      seed,
-    }),
-    runOne: (slot) => runCandidate(byName.get(slot.candidate)!, slot.item, ""),
-    onKept: (kept) => keep(kept.slot.candidate, kept),
-  });
-  if (failure) return failure.pilot;
-  if (out.dropped.length > 0) return { kind: "too-noisy", reason: dropped(out.dropped.length) };
-  redone += out.disturbed.length;
-
-  const values: PilotData["values"] = { [A.name]: {}, [B.name]: {} };
-  const halves = new Map<string, { a?: number; b?: number }>();
-  const diffs: number[] = [];
-  for (const { slot, result } of out.results) {
-    if (slot.phase !== "measure") continue;
-    const value = metricReading(result, config.metric);
-    if (value === "missing") unknown++;
-    else if (value === "too-small") tooSmall++;
-    else {
-      (values[slot.candidate]![slot.item] ??= []).push(value);
-      const key = `${slot.repeat}\u0000${slot.item}`;
-      const half = halves.get(key) ?? {};
-      if (slot.candidate === A.name) half.a = value;
-      else half.b = value;
-      halves.set(key, half);
-      if (half.a !== undefined && half.b !== undefined) {
-        diffs.push(relativeGain(half.a, half.b, config.direction));
-        halves.delete(key);
+    const values: PilotData["values"] = Object.fromEntries(cands.map((c) => [c.name, {}]));
+    const cells = new Map<string, Map<string, number>>();
+    for (const { slot, result } of out.results) {
+      if (slot.phase !== "measure" || !succeeded(result)) continue;
+      const value = metricReading(result, config.metric);
+      if (value === "missing") unknown++;
+      else if (value === "too-small") tooSmall++;
+      else {
+        (values[slot.candidate]![slot.item] ??= []).push(value);
+        const key = `${slot.repeat}\u0000${slot.item}`;
+        const cell = cells.get(key) ?? new Map<string, number>();
+        cells.set(key, cell);
+        cell.set(slot.candidate, value);
       }
     }
+    const pairs: Record<string, number[]> = Object.fromEntries(rivals.map((r) => [r.name, []]));
+    for (const cell of cells.values()) {
+      const mine = cell.get(yours.name);
+      if (mine === undefined) continue;
+      for (const r of rivals) {
+        const theirs = cell.get(r.name);
+        if (theirs !== undefined) pairs[r.name]!.push(relativeGain(theirs, mine, config.direction));
+      }
+    }
+    const data: PilotData = {
+      values,
+      diffs: pairs[A.name]!,
+      noise,
+      redone,
+      unknown,
+      tooSmall,
+    };
+    if (rivals.length > 1) data.pairs = pairs;
+    if (config.onFailure === "count") {
+      data.failed = Object.fromEntries(
+        cands.map((c) => {
+          const cellsOf = Object.values(runner.tally[c.name] ?? {});
+          return [
+            c.name,
+            {
+              runs: cellsOf.reduce((s, x) => s + x.runs, 0),
+              failed: cellsOf.reduce((s, x) => s + x.failed, 0),
+            },
+          ];
+        }),
+      );
+    }
+    return { kind: "ok", ...data };
+  } finally {
+    await teardownRun(config, opts.runSlot);
   }
-  return { kind: "ok", values, diffs, noise, redone, unknown, tooSmall };
 }
 
 const runsText = (n: number) => `${count(n)} run${n === 1 ? "" : "s"}`;
 
-// Pure: turns pilot data into plain-words advice; ok is false when no spread could be measured.
-// Sizing follows bench run's stopping rule (decideStop's confidence sequence on paired differences).
+// Pure: turns pilot data into plain-words advice and a spread table; ok is false when no spread
+// could be measured. Sizing follows bench run's stopping rule (decideStop's confidence sequence on
+// paired differences), at alpha split over the rivals as bench run does.
 export function advise(pilot: PilotData, config: Config): { ok: boolean; text: string } {
   const { tuning } = SEQUENTIAL_DEFAULTS;
-  const alpha = config.alpha;
-  const target = Math.max(config.minEffect, pilot.noise);
   const names = config.candidates.map((c) => c.name);
+  const yours = names[names.length - 1]!;
+  const rivals = names.slice(0, -1);
+  const alpha = config.alpha / rivals.length;
+  const target = Math.max(config.minEffect, pilot.noise);
   const sizes = names.map((name) =>
     Object.values(pilot.values[name] ?? {}).reduce((s, xs) => s + xs.length, 0),
   );
+  const listed = sizes.map((n, i) => `${runsText(n)} of ${names[i]}`);
   const lines = [
-    `Pilot: ${sizes.map((n, i) => `${runsText(n)} of ${names[i]}`).join(" and ")}. ` +
+    `Pilot: ${listed.length === 2 ? listed.join(" and ") : `${listed.slice(0, -1).join(", ")} and ${listed.at(-1)}`}. ` +
       `Spread is how much runs vary, as a share of their average.`,
   ];
   const notes = runNotes(pilot, config.metric);
   if (notes) lines.push(notes);
+  if (pilot.failed) {
+    const bad = names.filter((n) => (pilot.failed![n]?.failed ?? 0) > 0);
+    if (bad.length > 0) {
+      lines.push(
+        `Failed runs, left out of the spread: ${bad
+          .map((n) => `${n} ${count(pilot.failed![n]!.failed)} of ${count(pilot.failed![n]!.runs)}`)
+          .join(", ")}.`,
+      );
+    }
+  }
   if (pilot.noise > config.minEffect) {
     lines.push(
       `The same-vs-same check measured ${percent(pilot.noise)}% noise, more than minEffect ` +
@@ -201,46 +218,62 @@ export function advise(pilot: PilotData, config: Config): { ok: boolean; text: s
     );
   }
 
-  for (const name of names) {
+  const header = [
+    "What",
+    "Spread",
+    "Pairs",
+    `Runs to see ${percent(target)}%`,
+    `Smallest difference at maxRuns ${count(config.maxRuns)}`,
+  ];
+  const rows: string[][] = names.map((name) => {
     const cv = pooledCv(pilot.values[name] ?? {});
-    lines.push(
-      cv === undefined
-        ? `- ${name}: spread unknown (too few good runs with a reading on any item).`
-        : `- ${name}: spread ${percent(cv)}%.`,
-    );
+    return [name, cv === undefined ? "unknown" : `${percent(cv)}%`, "", "", ""];
+  });
+  let ok = true;
+  let largest: { rival: string; runs: number; sd: number } | undefined;
+  for (const rival of rivals) {
+    const diffs = pilot.pairs?.[rival] ?? (rival === rivals[0] ? pilot.diffs : []);
+    const sd = stddev(diffs);
+    if (sd === undefined || !Number.isFinite(sd)) {
+      ok = false;
+      rows.push([`${yours} vs ${rival}`, "unknown", count(diffs.length), "", ""]);
+      continue;
+    }
+    const runs = target === 0 ? undefined : sequentialRunsFor(sd, target, alpha, tuning);
+    rows.push([
+      `${yours} vs ${rival}`,
+      `${percent(sd)}%`,
+      count(diffs.length),
+      runs === undefined ? "–" : count(runs),
+      `${percent(sequentialDetectable(sd, config.maxRuns, alpha, tuning))}%`,
+    ]);
+    if (runs !== undefined && (!largest || runs > largest.runs)) largest = { rival, runs, sd };
   }
-  const sd = stddev(pilot.diffs);
-  if (sd === undefined || !Number.isFinite(sd)) {
+  lines.push(
+    mdTable(header, rows),
+    `The "vs" rows are what bench run decides on: how much the run-by-run difference varies.`,
+  );
+  if (!ok) {
     lines.push(
-      `- ${names[0]} vs ${names[1]}: spread unknown (fewer than 2 runs measured on both sides).`,
-      "No run count suggested: check that both candidates run and produce the metric.",
+      "No run count suggested: check that every candidate runs and produces the metric " +
+        "(fewer than 2 runs were measured on both sides of a comparison).",
     );
     return { ok: false, text: lines.join("\n") };
   }
-  const runs = sequentialRunsFor(sd, target, alpha, tuning);
-  const need =
-    runs === undefined
-      ? ""
-      : ` Seeing a ${percent(target)}% difference takes up to ${runsText(runs)};`;
-  lines.push(
-    `- ${names[0]} vs ${names[1]} (what bench run decides on): the run-by-run difference varies by ` +
-      `${percent(sd)}% over ${count(pilot.diffs.length)} pairs.${need} with maxRuns ` +
-      `${count(config.maxRuns)} it can see differences down to ` +
-      `${percent(sequentialDetectable(sd, config.maxRuns, alpha, tuning))}%.`,
-  );
-  if (target === 0 || runs === undefined) {
+  if (target === 0 || largest === undefined) {
     lines.push(
       "minEffect is 0, so no run count is ever enough to rule out every difference; " +
         "set minEffect to the smallest difference you care about to get a suggestion.",
     );
     return { ok: true, text: lines.join("\n") };
   }
-  const suggested = Math.max(MIN_MAX_RUNS, runs);
+  const suggested = Math.max(MIN_MAX_RUNS, largest.runs);
   lines.push(
     `Put this in your config: "maxRuns": ${suggested}`,
-    `Why: bench run judges the paired difference between ${names[0]} and ${names[1]}, which varies by ` +
-      `${percent(sd)}%; its stopping rule needs about ${runsText(runs)} to narrow the range to ` +
-      `±${percent(target)}%. This is an upper estimate when the true difference is near zero or clear-cut: ` +
+    `Why: bench run judges the paired difference between ${yours} and ${largest.rival}, which varies by ` +
+      `${percent(largest.sd)}%; its stopping rule needs about ${runsText(largest.runs)} to narrow the range to ` +
+      `±${percent(target)}%${rivals.length > 1 ? `, the most of the ${count(rivals.length)} comparisons` : ""}. ` +
+      `This is an upper estimate when the true difference is near zero or clear-cut: ` +
       `bench run stops as soon as the answer is clear, usually sooner. A true difference close to ` +
       `half of ${percent(target)}% can still reach the limit.`,
   );
@@ -257,7 +290,9 @@ export function explainPilot(pilot: Pilot, config: Config): { ok: boolean; text:
   if (pilot.kind === "failed") {
     return {
       ok: false,
-      text: `Can't plan: ${pilot.candidate} ${pilot.detail}. Its error output is in ${pilot.stderrPath}.`,
+      text: pilot.text
+        ? pilot.text.replace(/^No answer: /, "Can't plan: ")
+        : `Can't plan: ${pilot.candidate} ${pilot.detail}. Its error output is in ${pilot.stderrPath}.`,
     };
   }
   return advise(pilot, config);

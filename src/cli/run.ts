@@ -9,27 +9,41 @@ import { withRun, type CleanupReport } from "../run/retention.ts";
 import type { Candidate, Metric } from "./config.ts";
 import type { AgentRunRecord } from "./agent-run.ts";
 import type { Category, RunCounts } from "./explain.ts";
+import type { Tally } from "./runner.ts";
 
 export const HISTORY_FILE = ".gg/history.jsonl";
 export const HISTORY_KIND = "history-line";
 export const HISTORY_SCHEMA = 1;
 
 // What a command run reports about itself; executeRun adds id, date and git commit.
+// interval and runs are the first comparison's; with 3+ candidates `comparisons` has every one,
+// and the category is "mixed" when they differ.
 export type CommandRunRecord = {
   configHash: string;
   seed: number;
   candidates: Candidate[];
   metric: Metric;
-  verdict: { category: Category; text: string };
+  verdict: { category: Category | "mixed"; text: string };
   interval: { lower: number; upper: number } | null;
   runs: RunCounts;
+  comparisons?: {
+    rival: string;
+    category: Category;
+    interval: { lower: number; upper: number } | null;
+    runs: RunCounts;
+  }[];
+  // Only with onFailure "count": candidate -> item -> measured and failed runs.
+  tally?: Tally;
+  // First line of each candidate's version check output.
+  versions?: Record<string, string>;
 };
 // Agent runs add `kind: "agent"`; command lines stay as they were, with no kind.
 export type RunRecord = CommandRunRecord | AgentRunRecord;
 export type HistoryLine = { id: string; date: string; commit: string | null } & RunRecord;
 
 // ok: the run reached a verdict it stands behind; false for "machine too noisy" and other non-results.
-export type RunReport = { ok: boolean; record: RunRecord };
+// display: what to print instead of the plain verdict text (the tables); never saved.
+export type RunReport = { ok: boolean; record: RunRecord; display?: string };
 
 export type RunContext = {
   runId: string;
