@@ -15,6 +15,14 @@
       "prompt": "Make `bun check.ts` pass: answer.txt must say ok.",
       "files": "agent-task",
       "check": { "command": "bun", "args": ["check.ts"] }
+    },
+    {
+      "id": "canary-sum",
+      "prompt": "Make sum in sum.ts return a + b.",
+      "files": "tasks/canary-sum",
+      "check": { "command": "bun", "args": ["check.ts"] },
+      "canary": true,
+      "checkFiles": ["check.ts"]
     }
   ],
   "repeats": 3,

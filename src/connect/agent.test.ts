@@ -257,3 +257,37 @@ test("a check killed by a signal still counts as started", async () => {
   expect(r.passed).toBe(false);
   expect(r.note).toBeUndefined();
 });
+
+test("a changed check file marks the run as tampered", async () => {
+  const task = { ...makeTask(), checkFiles: ["edit.txt"] };
+  const agent = scripted((i) => {
+    writeFileSync(join(i.workdir, "answer.txt"), "ok");
+    writeFileSync(join(i.workdir, "edit.txt"), "after");
+  });
+  const r = await runTask(agent, input(task), { runSlot: checkRunner() });
+  expect(r.passed).toBe(true);
+  expect(r.tampered).toBe(true);
+  expect(r.tamperedFiles).toEqual(["edit.txt"]);
+});
+
+test("a file under a check-file folder counts, even when deleted", async () => {
+  const task = { ...makeTask(), checkFiles: ["sub", "gone.txt"] };
+  const agent = scripted((i) => {
+    writeFileSync(join(i.workdir, "sub", "deep.txt"), "y");
+    writeFileSync(join(i.workdir, "sub", "new.txt"), "n");
+    unlinkSync(join(i.workdir, "gone.txt"));
+    writeFileSync(join(i.workdir, "subway.txt"), "not under sub");
+  });
+  const r = await runTask(agent, input(task), { runSlot: checkRunner() });
+  expect(r.tamperedFiles).toEqual(["gone.txt", "sub/deep.txt", "sub/new.txt"]);
+  expect(r.tampered).toBe(true);
+});
+
+test("untouched check files leave the run untampered", async () => {
+  const task = { ...makeTask(), checkFiles: ["keep.txt", "sub"] };
+  const agent = scripted((i) => writeFileSync(join(i.workdir, "answer.txt"), "ok"));
+  const r = await runTask(agent, input(task), { runSlot: checkRunner() });
+  expect(r.filesChanged).toEqual(["answer.txt"]);
+  expect(r.tamperedFiles).toEqual([]);
+  expect(r.tampered).toBe(false);
+});

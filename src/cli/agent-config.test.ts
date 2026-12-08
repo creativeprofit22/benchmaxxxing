@@ -175,3 +175,77 @@ test("loadBenchConfig tells the kinds apart and reads paths relative to the conf
     errors: ['kind: expected "agent" (or no kind for a command config), got "robot"'],
   });
 });
+
+test("canary and checkFiles are read, normalised and kept on the task", () => {
+  const dir = project();
+  mkdirSync(join(dir, "task", "tests"));
+  writeFileSync(join(dir, "task", "check.ts"), "");
+  const r = parse(
+    {
+      ...minimal,
+      tasks: [{ ...minimal.tasks[0], canary: true, checkFiles: ["check.ts", "./tests/"] }],
+    },
+    dir,
+  );
+  expect(r.ok && r.config.tasks[0]).toEqual({
+    id: "t1",
+    prompt: "Fix it",
+    files: join(dir, "task"),
+    check: ["bun", "test"],
+    canary: true,
+    checkFiles: ["check.ts", "tests"],
+  });
+  const off = parse({ ...minimal, tasks: [{ ...minimal.tasks[0], canary: false }] }, dir);
+  expect(off.ok && off.config.tasks[0]).not.toHaveProperty("canary");
+});
+
+test("bad canary and checkFiles values name the field", () => {
+  const t = minimal.tasks[0];
+  expect(errorsOf({ ...minimal, tasks: [{ ...t, canary: "yes" }] })).toEqual([
+    'tasks[0].canary: expected true or false, got "yes"',
+  ]);
+  expect(errorsOf({ ...minimal, tasks: [{ ...t, checkFiles: [] }] })).toEqual([
+    "tasks[0].checkFiles: expected a non-empty list of paths inside the task's files folder, got []",
+  ]);
+  expect(errorsOf({ ...minimal, tasks: [{ ...t, checkFiles: "check.ts" }] })).toEqual([
+    'tasks[0].checkFiles: expected a non-empty list of paths inside the task\'s files folder, got "check.ts"',
+  ]);
+  expect(
+    errorsOf({
+      ...minimal,
+      tasks: [{ ...t, checkFiles: ["../x", "/abs", "C:/abs", 3, "missing.ts", "."] }],
+    }),
+  ).toEqual([
+    'tasks[0].checkFiles[0]: expected a relative path inside the task folder, with no "..", got "../x"',
+    'tasks[0].checkFiles[1]: expected a relative path inside the task folder, with no "..", got "/abs"',
+    'tasks[0].checkFiles[2]: expected a relative path inside the task folder, with no "..", got "C:/abs"',
+    'tasks[0].checkFiles[3]: expected a relative path inside the task folder, with no "..", got 3',
+    'tasks[0].checkFiles[4]: no such file or folder "missing.ts" in "task"',
+    'tasks[0].checkFiles[5]: expected a relative path inside the task folder, with no "..", got "."',
+  ]);
+});
+
+test("the hash ignores canary and checkFiles when unset and changes when set", () => {
+  const dir = project();
+  writeFileSync(join(dir, "task", "check.ts"), "");
+  const h = (raw: object) => {
+    const r = parse(raw, dir);
+    if (!r.ok) throw new Error(r.errors.join("\n"));
+    return agentConfigHash(r.config);
+  };
+  const plain = h(minimal);
+  expect(h({ ...minimal, tasks: [{ ...minimal.tasks[0], canary: false }] })).toBe(plain);
+  expect(h({ ...minimal, tasks: [{ ...minimal.tasks[0], canary: true }] })).not.toBe(plain);
+  expect(h({ ...minimal, tasks: [{ ...minimal.tasks[0], checkFiles: ["check.ts"] }] })).not.toBe(
+    plain,
+  );
+});
+
+test("the sample agent config parses with its canary task", () => {
+  const path = join(import.meta.dir, "..", "..", "examples", "agent.sample.json");
+  const r = loadBenchConfig(path, { connectors: registry });
+  if (!r.ok || r.kind !== "agent") throw new Error(r.ok ? r.kind : r.errors.join("\n"));
+  const canary = r.config.tasks.find((t) => t.id === "canary-sum");
+  expect(canary).toMatchObject({ canary: true, checkFiles: ["check.ts"] });
+  expect(r.config.tasks.filter((t) => t.canary).length).toBe(1);
+});

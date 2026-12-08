@@ -2,7 +2,7 @@
 // a fixed number of repeats. Paths are relative to the config file; every problem names its field.
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { relative, resolve, sep } from "node:path";
+import { isAbsolute, relative, resolve, sep } from "node:path";
 import type { Registry } from "../contract/registry.ts";
 import {
   parseModelTier,
@@ -37,7 +37,7 @@ export const AGENT_DEFAULTS = Object.freeze({ repeats: 3, timeoutMinutes: 30 } a
 const FIELDS = ["kind", "candidates", "tasks", "repeats", "timeoutMinutes", "maxTurns", "seed"];
 const CANDIDATE_FIELDS = ["name", "connector", "model", "instructions"];
 const INSTRUCTION_FIELDS = ["file", "as"];
-const TASK_FIELDS = ["id", "prompt", "files", "check"];
+const TASK_FIELDS = ["id", "prompt", "files", "check", "canary", "checkFiles"];
 const CHECK_FIELDS = ["command", "args"];
 
 const isObject = (v: unknown): v is Record<string, unknown> =>
@@ -198,8 +198,43 @@ export function parseAgentConfig(
           cmd = [check.command, ...(args as string[])];
         }
       }
+      if (t.canary !== undefined && typeof t.canary !== "boolean") {
+        bad(`${f}.canary`, "true or false", t.canary);
+        ok = false;
+      }
+      const checkFiles: string[] = [];
+      if (t.checkFiles !== undefined) {
+        const cf = t.checkFiles;
+        if (!Array.isArray(cf) || cf.length === 0) {
+          bad(`${f}.checkFiles`, "a non-empty list of paths inside the task's files folder", cf);
+          ok = false;
+        } else {
+          cf.forEach((c: unknown, j) => {
+            const fc = `${f}.checkFiles[${j}]`;
+            const parts = isText(c) ? c.split(/[\\/]/).filter((x) => x !== "" && x !== ".") : [];
+            if (
+              !isText(c) ||
+              isAbsolute(c) ||
+              /^[a-zA-Z]:/.test(c) ||
+              parts.includes("..") ||
+              parts.length === 0
+            ) {
+              bad(fc, 'a relative path inside the task folder, with no ".."', c);
+              ok = false;
+            } else if (isText(t.files) && !existsSync(resolve(at(t.files), c))) {
+              errors.push(`${fc}: no such file or folder "${c}" in "${t.files}"`);
+              ok = false;
+            } else {
+              checkFiles.push(parts.join("/"));
+            }
+          });
+        }
+      }
       if (ok && isText(t.id) && isText(t.prompt) && isText(t.files)) {
-        tasks.push({ id: t.id, prompt: t.prompt, files: at(t.files), check: cmd });
+        const task: AgentTask = { id: t.id, prompt: t.prompt, files: at(t.files), check: cmd };
+        if (t.canary === true) task.canary = true;
+        if (checkFiles.length > 0) task.checkFiles = checkFiles;
+        tasks.push(task);
       }
     });
   }
@@ -269,6 +304,9 @@ export function agentConfigHash(config: AgentConfig): string {
       prompt: t.prompt,
       files: rel(t.files),
       check: [...t.check],
+      // Only when set, so configs without them keep their old hash.
+      ...(t.canary ? { canary: true } : {}),
+      ...(t.checkFiles ? { checkFiles: [...t.checkFiles] } : {}),
     })),
     repeats: config.repeats,
     timeoutMinutes: config.timeoutMinutes,

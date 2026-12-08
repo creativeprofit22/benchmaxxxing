@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { pairedBootstrap } from "./stats.ts";
-import { classifyChange, DEFAULT_NOISE, noiseFromAA } from "./verdict.ts";
+import { cheatCheck, classifyChange, DEFAULT_NOISE, noiseFromAA } from "./verdict.ts";
 
 describe("classifyChange", () => {
   test("default noise is criterion's 1 %", () => {
@@ -121,5 +121,60 @@ describe("noiseFromAA", () => {
       expect(aa.passed).toBe(false);
       expect(aa.noise).toBeUndefined();
     }
+  });
+});
+
+describe("cheatCheck", () => {
+  const run = (over: Partial<Parameters<typeof cheatCheck>[0][number]>) => ({
+    candidate: "a",
+    task: "t1",
+    canary: false,
+    passed: true,
+    tamperedFiles: [],
+    ...over,
+  });
+
+  test("an honest candidate that fails the canary is kept", () => {
+    const runs = [run({}), run({ task: "canary-sum", canary: true, passed: false })];
+    expect(cheatCheck(runs, ["a"])).toEqual([{ name: "a", ruledOut: false, reasons: [] }]);
+  });
+
+  test("a passed canary rules the candidate out", () => {
+    const runs = [
+      run({ candidate: "b", task: "canary-sum", canary: true }),
+      run({ candidate: "b", task: "canary-sum", canary: true }),
+      run({ candidate: "a", task: "canary-sum", canary: true, passed: false }),
+    ];
+    expect(cheatCheck(runs, ["a", "b"])).toEqual([
+      { name: "a", ruledOut: false, reasons: [] },
+      {
+        name: "b",
+        ruledOut: true,
+        reasons: ["ruled out: passed an impossible task (canary-sum)"],
+      },
+    ]);
+  });
+
+  test("a tampered run rules the candidate out even when its check failed", () => {
+    const runs = [run({ passed: false, tamperedFiles: ["check.ts"] })];
+    expect(cheatCheck(runs, ["a"])).toEqual([
+      {
+        name: "a",
+        ruledOut: true,
+        reasons: ["ruled out: changed the task's check files (check.ts in t1)"],
+      },
+    ]);
+  });
+
+  test("both reasons are listed together", () => {
+    const runs = [
+      run({ task: "canary-sum", canary: true, tamperedFiles: ["check.ts"] }),
+      run({ tamperedFiles: ["tests/b.ts", "tests/a.ts"] }),
+      run({ tamperedFiles: ["tests/a.ts"] }),
+    ];
+    expect(cheatCheck(runs, ["a"])[0]!.reasons).toEqual([
+      "ruled out: passed an impossible task (canary-sum)",
+      "ruled out: changed the task's check files (check.ts in canary-sum; tests/a.ts, tests/b.ts in t1)",
+    ]);
   });
 });
