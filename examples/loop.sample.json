@@ -1,0 +1,13 @@
+{
+  "target": "..",
+  "goal": "Make the speed sample's candidates faster without changing what they print.",
+  "editable": ["examples/**/*.json"],
+  "checkFiles": ["examples/speed.sample.json"],
+  "test": { "command": "bun", "args": ["run", "typecheck"] },
+  "bench": "speed.sample.json",
+  "heldOut": ["xyz"],
+  "agent": { "connector": "fake", "model": "fake", "timeoutMinutes": 2 },
+  "maxAttempts": 2,
+  "testTimeoutMinutes": 5,
+  "seed": 1
+}

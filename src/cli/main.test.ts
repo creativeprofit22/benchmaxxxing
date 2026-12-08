@@ -495,3 +495,30 @@ test("bench plan refuses an agent config; a bad agent config exits 2", async () 
   ]);
   expect(existsSync(join(root, HISTORY_FILE))).toBe(false);
 });
+
+test("bench loop usage and config errors exit 2 without asking anything", async () => {
+  const { root, deps, err } = setup(goodConfig);
+  let asked = 0;
+  deps.confirm = async () => {
+    asked++;
+    return "y";
+  };
+  writeFileSync(join(root, "loop.json"), JSON.stringify({ target: ".", colour: "red" }));
+  expect(await main(["loop"], deps)).toBe(2);
+  expect(await main(["loop", "loop.json", "extra"], deps)).toBe(2);
+  expect(await main(["loop", "loop.json", "--seed", "1"], deps)).toBe(2);
+  expect(await main(["loop", "loop.json", "--runs", "5"], deps)).toBe(2);
+  expect(await main(["loop", "loop.json"], deps)).toBe(2);
+  expect(err.slice(0, 4)).toEqual([
+    `bench: missing <loop.json>\n${USAGE}`,
+    `bench: unexpected argument "extra"\n${USAGE}`,
+    `bench: --seed does not work with loop; set seed in the loop config\n${USAGE}`,
+    `bench: --runs does not work with loop\n${USAGE}`,
+  ]);
+  expect(err[4]).toMatch(/^bench: loop\.json has \d+ problems:$/);
+  expect(err).toContain(
+    "  - colour: unknown field, expected one of target, goal, editable, checkFiles, test, rerunFailedCommand, setup, bench, heldOut, agent, maxAttempts, testTimeoutMinutes, prune, seed",
+  );
+  expect(asked).toBe(0);
+  expect(USAGE).toContain("bench loop <loop.json>");
+});

@@ -3,6 +3,7 @@
 // `bench fresh [path]`: reports what is behind its latest release; exit 0 after any report.
 // `bench criteria [profile.json]`: one card per criterion; exit 0 after the cards, 2 on a bad profile.
 // `bench detect [path]`: writes <path>/.gg/bench/criteria.draft.json; exit 1 when it refuses to overwrite.
+// `bench loop <loop.json>`: asks once, then keeps or undoes agent attempts; exit 1 when not approved or stopped.
 // Agent configs ("kind": "agent") run a fixed tally instead; plan refuses them.
 // Exit codes: 0 verdict, tally or advice, 1 none (too noisy, a candidate failed, or plan could measure no spread), 2 usage or config error.
 import { existsSync, statSync } from "node:fs";
@@ -21,6 +22,8 @@ import { executeCriteria } from "./criteria.ts";
 import { executeDetect } from "./detect.ts";
 import { count, explain, VERDICT_CATEGORIES } from "./explain.ts";
 import { executeFresh } from "./fresh.ts";
+import { executeLoop } from "./loop.ts";
+import { loadLoopConfig } from "./loop-config.ts";
 import { executePlan, PILOT_RUNS, pilotSize } from "./plan.ts";
 import { executeRun } from "./run.ts";
 
@@ -30,6 +33,7 @@ export const USAGE = [
   "       bench fresh [path]   (what is behind its latest release; path defaults to this folder)",
   "       bench criteria [profile.json]   (what to aim for and why; defaults to criteria.json, else the baseline)",
   "       bench detect [path]   (drafts .gg/bench/criteria.draft.json from the project's own files)",
+  "       bench loop <loop.json>   (asks once, then lets an agent try changes and keeps only proven wins)",
 ].join("\n");
 
 export type MainDeps = {
@@ -48,6 +52,8 @@ export type MainDeps = {
   // Agent configs: which connectors exist, and where temp work folders go (tests only).
   agentConnectors?: Registry<AgentConnector>;
   agentTempBase?: string;
+  // bench loop's single question; defaults to one line from stdin.
+  confirm?: (question: string) => Promise<string>;
 };
 
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -86,7 +92,8 @@ export async function main(argv: readonly string[], deps: MainDeps = {}): Promis
     command !== "plan" &&
     command !== "fresh" &&
     command !== "criteria" &&
-    command !== "detect"
+    command !== "detect" &&
+    command !== "loop"
   ) {
     return usage(`unknown command "${command}"`);
   }
@@ -126,6 +133,38 @@ export async function main(argv: readonly string[], deps: MainDeps = {}): Promis
       return 0;
     } catch (e) {
       err(`bench: detect stopped with an error: ${message(e)}`);
+      return 1;
+    }
+  }
+  if (command === "loop") {
+    if (file === undefined) return usage("missing <loop.json>");
+    if (extra.length > 0) return usage(`unexpected argument "${extra[0]}"`);
+    if (parsed.values.seed !== undefined)
+      return usage("--seed does not work with loop; set seed in the loop config");
+    if (parsed.values.runs !== undefined) return usage("--runs does not work with loop");
+    const cwd = deps.cwd ?? process.cwd();
+    const connectors = deps.agentConnectors ?? agentConnectors;
+    const loaded = loadLoopConfig(resolve(cwd, file), { connectors });
+    if (!loaded.ok) {
+      const n = loaded.errors.length;
+      err(`bench: ${file} has ${n} problem${n === 1 ? "" : "s"}:`);
+      for (const e of loaded.errors) err(`  - ${e}`);
+      return 2;
+    }
+    try {
+      return await executeLoop(loaded.config, file, {
+        connectors,
+        confirm: deps.confirm,
+        slotRunner: deps.slotRunner,
+        load: deps.load,
+        sleep: deps.sleep,
+        now: deps.now,
+        loopId: deps.runId,
+        out,
+        err,
+      });
+    } catch (e) {
+      err(`bench: the loop stopped with an error: ${message(e)}`);
       return 1;
     }
   }
