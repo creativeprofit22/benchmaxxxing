@@ -376,3 +376,57 @@ test("a CPU reading of 0 counts as too small, not as missing, in both the A/A ch
   expect(o.runs.unknown).toBe(0);
   expect(o.runs.tooSmall).toBeGreaterThan(0);
 });
+
+test("a candidate's cwd reaches runSlot, and a candidate without one gets none", async () => {
+  const { calls, runSlot } = fakeRunner({ old: () => 100, new: () => 80 });
+  const c = config();
+  const cfg = config({
+    candidates: [
+      { ...c.candidates[0], cwd: "/wt/best" },
+      { ...c.candidates[1], cwd: "/wt/attempt" },
+    ],
+  });
+  await compare({ config: cfg, seed: 5, runSlot, load: idle, sleep: noSleep });
+  expect(calls.find((x) => x.cmd[0] === "old")!.cwd).toBe("/wt/best");
+  expect(calls.find((x) => x.cmd[0] === "new")!.cwd).toBe("/wt/attempt");
+  const plain = fakeRunner({ old: () => 100, new: () => 80 });
+  await compare({ config: config(), seed: 5, runSlot: plain.runSlot, load: idle, sleep: noSleep });
+  expect(plain.calls.every((x) => !("cwd" in x))).toBe(true);
+});
+
+test("the prune hook drops a clearly worse candidate early, item by item", async () => {
+  // Always worse, but too spread out for the stopping rule to call it quickly.
+  const times = { old: () => 100, new: (n: number) => (n % 2 ? 105 : 175) };
+  const cfg = config({ items: ["a", "b", "c", "d", "e", "f"], maxRuns: 300 });
+  const pruned = await compare({
+    config: cfg,
+    seed: 6,
+    ...fakeRunner(times),
+    load: idle,
+    sleep: noSleep,
+    prune: { minTasks: 5 },
+  });
+  expect(pruned.category).toBe("loss");
+  expect(pruned.pruned).toMatch(/clearly worse after \d+ tasks/);
+  const plain = await compare({
+    config: cfg,
+    seed: 6,
+    ...fakeRunner(times),
+    load: idle,
+    sleep: noSleep,
+  });
+  expect(plain.pruned).toBeUndefined();
+  expect(plain.runs.used).toBeGreaterThan(pruned.runs.used);
+});
+
+test("with fewer items than minTasks the prune hook never runs", async () => {
+  const o = await compare({
+    config: config(),
+    seed: 7,
+    ...fakeRunner({ old: () => 100, new: (n) => (n % 2 ? 105 : 175) }),
+    load: idle,
+    sleep: noSleep,
+    prune: { minTasks: 5 },
+  });
+  expect(o.pruned).toBeUndefined();
+});

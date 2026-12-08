@@ -1,5 +1,6 @@
 // One A-vs-B comparison: the A/A noise check on A, then the seeded schedule in batches of
 // 10 slots, stopping as soon as decideStop has an answer or a candidate fails.
+import { PRUNE_DEFAULTS, shouldPrune, type PruneOptions } from "../core/prune.ts";
 import { seedFrom } from "../core/rng.ts";
 import { decideStop, type StopResult } from "../core/sequential.ts";
 import { compareAfterAA } from "../run/aa.ts";
@@ -20,6 +21,8 @@ export type CompareOptions = {
   runSlot: RunContext["runSlot"];
   load?: LoadSource;
   sleep?: (ms: number) => Promise<unknown>;
+  // Drops a clearly worse candidate early, item by item; only with at least minTasks items.
+  prune?: Pick<PruneOptions, "minTasks" | "pThreshold">;
 };
 
 export const succeeded = (r: SlotResult): boolean =>
@@ -66,6 +69,7 @@ export async function compare(opts: CompareOptions): Promise<Outcome> {
     const timeoutMs = slotTimeoutMs({ pilotMs: pilots.get(c.name)!, factor: config.timeoutFactor });
     const result = await opts.runSlot({
       cmd: commandFor(c, item),
+      ...(c.cwd !== undefined ? { cwd: c.cwd } : {}),
       env: { BENCH_ITEM: item },
       timeoutMs,
       slot: `${prefix}${String(slotNo++).padStart(4, "0")}`,
@@ -124,6 +128,11 @@ export async function compare(opts: CompareOptions): Promise<Outcome> {
     const halves = new Map<string, { a?: number; b?: number }>();
     const diffs: number[] = [];
     let stop: StopResult | undefined;
+    let pruned: string | undefined;
+    const minTasks = opts.prune?.minTasks ?? PRUNE_DEFAULTS.minTasks;
+    const pruning = opts.prune !== undefined && config.items.length >= minTasks;
+    // Each item's readings on both sides, for the prune check.
+    const perItem = new Map<string, { a: number[]; b: number[] }>();
     let redone = 0;
     let dropped = 0;
     let unknown = 0;
@@ -156,6 +165,9 @@ export async function compare(opts: CompareOptions): Promise<Outcome> {
         const half = halves.get(key) ?? {};
         if (slot.candidate === A.name) half.a = value;
         else half.b = value;
+        const seen = perItem.get(slot.item) ?? { a: [], b: [] };
+        (slot.candidate === A.name ? seen.a : seen.b).push(value);
+        perItem.set(slot.item, seen);
         halves.set(key, half);
         if (half.a !== undefined && half.b !== undefined) {
           diffs.push(relativeGain(half.a, half.b, config.direction));
@@ -169,6 +181,28 @@ export async function compare(opts: CompareOptions): Promise<Outcome> {
         alpha: config.alpha,
       });
       if (stop.decision !== "continue") break;
+      if (pruning) {
+        // shouldPrune treats higher as better, so "lower" readings are negated.
+        const sign = config.direction === "lower" ? -1 : 1;
+        const avg = (xs: number[]) => (sign * xs.reduce((s, x) => s + x, 0)) / xs.length;
+        const cand: Record<string, number> = {};
+        const best: Record<string, number> = {};
+        for (const [item, { a, b }] of perItem) {
+          if (a.length === 0 || b.length === 0) continue;
+          best[item] = avg(a);
+          cand[item] = avg(b);
+        }
+        const p = shouldPrune(
+          Object.fromEntries(
+            Object.keys(cand).map((k) => [k, { candidate: cand[k]!, best: best[k]! }]),
+          ),
+          { minTasks, pThreshold: opts.prune?.pThreshold, totalTasks: config.items.length },
+        );
+        if (p.prune) {
+          pruned = p.reason;
+          break;
+        }
+      }
     }
     const runs = {
       used: Math.min(diffs.length, config.maxRuns),
@@ -180,11 +214,12 @@ export async function compare(opts: CompareOptions): Promise<Outcome> {
     };
     if (failure) return failed(runs);
     // Running out of schedule (dropped slots leave pairs unfinished) also counts as max-reached.
-    const category = !stop || stop.decision === "continue" ? "max-reached" : stop.decision;
     const interval =
       stop?.lower !== undefined && stop.upper !== undefined
         ? { lower: stop.lower, upper: stop.upper }
         : null;
+    if (pruned !== undefined) return outcome("loss", { interval, minEffect, runs, pruned });
+    const category = !stop || stop.decision === "continue" ? "max-reached" : stop.decision;
     return outcome(category, { interval, minEffect, runs });
   };
 

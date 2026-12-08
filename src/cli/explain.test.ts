@@ -162,3 +162,16 @@ test("runs whose reading was too small to measure get their own sentence", () =>
     "Stopped after 140 of 1,000 runs. 1 run used too little CPU time to measure and was left out.",
   );
 });
+
+test("a pruned loss says it was dropped early and why", () => {
+  const o: Outcome = {
+    ...base,
+    category: "loss",
+    interval: null,
+    pruned: "clearly worse after 6 tasks (p 0.0156)",
+    runs: { ...base.runs, used: 12, redone: 0 },
+  };
+  expect(explain(o)).toBe(
+    "B is slower than A (sure). Dropped early: B was clearly worse after 6 tasks (p 0.0156). Stopped after 12 of 1,000 runs.",
+  );
+});

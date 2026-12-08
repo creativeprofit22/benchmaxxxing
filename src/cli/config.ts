@@ -13,7 +13,8 @@ export type { Metric, Rival };
 
 export type Direction = "lower" | "higher";
 export const METRICS: readonly Metric[] = ["wallMs", "cpuMs", "peakMemoryBytes"];
-export type Candidate = { name: string; command: string; args: string[] };
+// cwd is set only by code (bench loop runs each side in its own worktree), never read from a file.
+export type Candidate = { name: string; command: string; args: string[]; cwd?: string };
 export type Config = {
   // Exactly two; the first is the baseline "A".
   candidates: [Candidate, Candidate];

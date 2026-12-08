@@ -26,6 +26,8 @@ export type Outcome = {
   minEffect: number;
   runs: RunCounts;
   failure?: { candidate: string; detail: string; stderrPath: string };
+  // Set when the candidate was dropped early as clearly worse, item by item.
+  pruned?: string;
 };
 
 export const VERDICT_CATEGORIES: readonly Category[] = ["win", "loss", "even", "max-reached"];
@@ -107,6 +109,7 @@ function headline(o: Outcome): string {
 
 export function explain(o: Outcome): string {
   const parts = [headline(o)];
+  if (o.pruned) parts.push(`Dropped early: ${o.candidate} was ${o.pruned}.`);
   const verdict = VERDICT_CATEGORIES.includes(o.category);
   if (verdict) parts.push(`Stopped after ${count(o.runs.used)} of ${runs(o.runs.max)}.`);
   if (o.runs.redone > 0) parts.push(redoneText(o.runs.redone));
