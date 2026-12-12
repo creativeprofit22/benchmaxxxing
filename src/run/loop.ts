@@ -30,6 +30,9 @@ export type LoopOptions = {
   threshold?: number;
   maxRequeues?: number;
   beforeGapMs?: number;
+  // false: only the window before a run is checked, for commands whose work runs in processes
+  // outside their own tree (a launched app's helpers), whose CPU can't be taken out.
+  checkDuring?: boolean;
 };
 
 export async function runSlots<R>({
@@ -40,6 +43,7 @@ export async function runSlots<R>({
   threshold = 50,
   maxRequeues = 3,
   beforeGapMs = 100,
+  checkDuring = true,
   onKept,
   prepare,
   finish,
@@ -72,7 +76,7 @@ export async function runSlots<R>({
     const duringBusy = busyBetween(t1, load.snapshot(), cpuMs);
     await finish?.(slot, result);
     // A busy machine taints any outcome, timeouts and failures included; on an idle one they count.
-    if (beforeBusy <= threshold && duringBusy <= threshold) {
+    if (beforeBusy <= threshold && (!checkDuring || duringBusy <= threshold)) {
       const kept = { slot, result, attempt };
       out.results.push(kept);
       onKept?.(kept);

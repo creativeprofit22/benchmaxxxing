@@ -20,6 +20,7 @@ export type Step = { command: string; args: string[] };
 // Run once after setup; its stdout + stderr must contain `contains`.
 export type VersionCheck = Step & { contains: string };
 export type OnFailure = "stop" | "count";
+export type BusyCheck = "before-and-during" | "before";
 // cwd is set only by code (bench loop runs each side in its own worktree), never read from a file.
 export type Candidate = {
   name: string;
@@ -46,6 +47,8 @@ export type Config = {
   // "count": a failed run is tallied and left out of the statistics instead of stopping the run;
   // parseConfig always fills it in, configs built in code may leave it out ("stop").
   onFailure?: OnFailure;
+  // "before": the busy guard skips the during-run check (launched apps, services); left out means both.
+  busyCheck?: BusyCheck;
   setup?: Step;
   teardown?: Step;
   // Competitor packages checked by `bench fresh`; not part of what is measured.
@@ -63,6 +66,7 @@ export const CONFIG_DEFAULTS = Object.freeze({
   aaRepeats: 5,
   sampleIntervalMs: 50,
   onFailure: "stop",
+  busyCheck: "before-and-during",
 } as const);
 
 const FIELDS = [
@@ -78,6 +82,7 @@ const FIELDS = [
   "aaRepeats",
   "sampleIntervalMs",
   "onFailure",
+  "busyCheck",
   "setup",
   "teardown",
   "rivals",
@@ -271,6 +276,14 @@ export function parseConfig(raw: unknown): ConfigResult {
     '"stop" (a failed run stops the comparison) or "count" (failed runs are counted)',
   );
 
+  const busyCheck = pick<BusyCheck>(
+    "busyCheck",
+    d.busyCheck,
+    (v) => v === "before-and-during" || v === "before",
+    '"before-and-during" (skip runs the machine was busy before or during) or "before" ' +
+      "(only before; for commands that launch apps or services whose load is part of the run)",
+  );
+
   let rivals: Rival[] | undefined;
   if (raw.rivals !== undefined) {
     const parsed = parseRivals(raw.rivals);
@@ -291,6 +304,7 @@ export function parseConfig(raw: unknown): ConfigResult {
     aaRepeats,
     sampleIntervalMs,
     onFailure,
+    busyCheck,
   };
   if (seed !== undefined) config.seed = seed;
   if (setup) config.setup = setup;
@@ -388,6 +402,7 @@ export function normaliseConfig(config: Config): Config {
   } as Config;
   if (config.seed !== undefined) out.seed = config.seed;
   if (config.onFailure === "count") out.onFailure = "count";
+  if (config.busyCheck === "before") out.busyCheck = "before";
   if (config.setup) out.setup = copyStep(config.setup);
   if (config.teardown) out.teardown = copyStep(config.teardown);
   return out;

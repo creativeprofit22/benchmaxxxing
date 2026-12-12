@@ -74,7 +74,11 @@ export async function runPilot(opts: PilotOptions): Promise<Pilot> {
   const A = cands[0];
   const yours = cands[cands.length - 1]!;
   const rivals = cands.slice(0, -1);
-  const loop = { load: opts.load, sleep: opts.sleep };
+  const loop = {
+    load: opts.load,
+    sleep: opts.sleep,
+    checkDuring: config.busyCheck !== "before",
+  };
   const runner = createRunner(config, opts.runSlot);
   const failed = (): Extract<Pilot, { kind: "failed" }> | undefined => {
     const f = runner.failure();

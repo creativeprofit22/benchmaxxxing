@@ -76,7 +76,11 @@ export async function compareAll(opts: CompareOptions): Promise<CompareAllResult
   const yours = cands[cands.length - 1]!;
   const rivals = cands.slice(0, -1);
   const first = cands[0];
-  const loop = { load: opts.load, sleep: opts.sleep };
+  const loop = {
+    load: opts.load,
+    sleep: opts.sleep,
+    checkDuring: config.busyCheck !== "before",
+  };
   const runner = createRunner(config, opts.runSlot);
   const byName = new Map(cands.map((c) => [c.name, c]));
   const warnings: string[] = [];

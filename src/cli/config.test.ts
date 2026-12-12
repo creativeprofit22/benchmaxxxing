@@ -144,7 +144,7 @@ test("candidate and item errors point at the exact entry", () => {
 
 test("unknown keys are rejected and all errors are collected", () => {
   expect(errorsOf({ ...minimal, maxruns: 5, direction: 1 })).toEqual([
-    "maxruns: unknown field, expected one of candidates, items, metric, direction, minEffect, maxRuns, alpha, timeoutFactor, seed, aaRepeats, sampleIntervalMs, onFailure, setup, teardown, rivals",
+    "maxruns: unknown field, expected one of candidates, items, metric, direction, minEffect, maxRuns, alpha, timeoutFactor, seed, aaRepeats, sampleIntervalMs, onFailure, busyCheck, setup, teardown, rivals",
     'direction: expected "lower" or "higher", got 1',
   ]);
 });
@@ -271,10 +271,18 @@ test("old configs keep their hash; the new keys change it only when set", () => 
   );
   expect(configHash(parsed({ ...minimal, onFailure: "stop" }))).toBe(configHash(a));
   expect(configHash(parsed({ ...minimal, onFailure: "count" }))).not.toBe(configHash(a));
+  expect(configHash(parsed({ ...minimal, busyCheck: "before-and-during" }))).toBe(configHash(a));
+  expect(configHash(parsed({ ...minimal, busyCheck: "before" }))).not.toBe(configHash(a));
   expect(configHash(parsed({ ...minimal, setup: { command: "x" } }))).not.toBe(configHash(a));
   const withStep = {
     ...minimal,
     candidates: [minimal.candidates[0], { ...minimal.candidates[1], before: { command: "x" } }],
   };
   expect(configHash(parsed(withStep))).not.toBe(configHash(a));
+});
+
+test("busyCheck takes before or before-and-during", () => {
+  const r = parseConfig({ ...minimal, busyCheck: "before" });
+  expect(r.ok && r.config.busyCheck).toBe("before");
+  expect(errorsOf({ ...minimal, busyCheck: "never" })[0]).toStartWith("busyCheck: expected");
 });

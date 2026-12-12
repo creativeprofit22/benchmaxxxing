@@ -167,7 +167,7 @@ test("a bad config prints every field error and exits 2 without running", async 
   expect(await main(["run", "bench.json"], deps)).toBe(2);
   expect(err).toEqual([
     "bench: bench.json has 3 problems:",
-    "  - color: unknown field, expected one of candidates, items, metric, direction, minEffect, maxRuns, alpha, timeoutFactor, seed, aaRepeats, sampleIntervalMs, onFailure, setup, teardown, rivals",
+    "  - color: unknown field, expected one of candidates, items, metric, direction, minEffect, maxRuns, alpha, timeoutFactor, seed, aaRepeats, sampleIntervalMs, onFailure, busyCheck, setup, teardown, rivals",
     "  - candidates: expected a list of 2 to 8 candidates, yours last, got []",
     "  - maxRuns: expected a whole number of at least 10, got 5",
   ]);

@@ -198,3 +198,19 @@ test("prepare and finish run outside the busy snapshots", async () => {
   expect(events).toEqual(["prepare", "snap", "snap", "run", "snap", "finish:ok"]);
   expect(out.results).toHaveLength(1);
 });
+
+test("checkDuring false keeps runs whose own launched processes made the machine busy", async () => {
+  const r = recorder();
+  const out = await runSlots({
+    slots,
+    runOne: r.runOne,
+    sleep: noSleep,
+    checkDuring: false,
+    load: fakeLoad((w) => (w % 3 === 1 ? 80 : w === before(2) ? 90 : 10)),
+  });
+  // Every busy during-window is ignored; only the busy before-window of run 2 re-runs its slot.
+  expect(r.calls).toEqual([0, 1, 2, 3, 2]);
+  expect(out.disturbed).toHaveLength(1);
+  expect(out.disturbed[0]).toMatchObject({ beforeBusy: 90, duringBusy: 80 });
+  expect(out.dropped).toEqual([]);
+});
