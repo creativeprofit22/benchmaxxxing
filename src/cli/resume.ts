@@ -47,7 +47,16 @@ export function gitCodeKey(root: string): string | null {
 export const slotKey = (s: Slot): string =>
   `${s.phase}:${s.index}:${s.repeat}:${s.item}:${s.candidate}`;
 
-type Header = { configHash: string; configPath: string; seed: number; codeKey: string };
+// "auto": busyCheck left out of the config, so bench picks the check per candidate.
+export type ResumeBusyCheck = "auto" | "before" | "before-and-during";
+// busyCheck is not always in the config hash (old configs keep theirs), so it is kept here too.
+type Header = {
+  configHash: string;
+  configPath: string;
+  seed: number;
+  codeKey: string;
+  busyCheck?: ResumeBusyCheck;
+};
 // The passed A/A noise check and its counts, so it is not run again.
 export type StoredAa = {
   noise: number;
@@ -110,6 +119,7 @@ export function openResume({
   seed: given,
   newSeed,
   codeKey,
+  busyCheck,
 }: {
   root: string;
   configHash: string;
@@ -118,6 +128,7 @@ export function openResume({
   seed: number | undefined;
   newSeed: () => number;
   codeKey: string | null;
+  busyCheck: ResumeBusyCheck;
 }): ResumeStore {
   if (codeKey === null) {
     return nothing(
@@ -146,8 +157,9 @@ export function openResume({
   let aa: StoredAa | undefined;
   const old = existsSync(file) ? readHeader(file) : undefined;
   const seed = given ?? (old?.codeKey === codeKey ? old.seed : newSeed());
-  const header: Header = { configHash, configPath: path, seed, codeKey };
-  if (old && old.codeKey === codeKey && old.seed === seed) {
+  const header: Header = { configHash, configPath: path, seed, codeKey, busyCheck };
+  const oldBusyCheck = old?.busyCheck ?? "auto";
+  if (old && old.codeKey === codeKey && old.seed === seed && oldBusyCheck === busyCheck) {
     const lines = readFileSync(file, "utf8").split(/\r?\n/).slice(1);
     for (const text of lines) {
       if (text.trim() === "") continue;
@@ -169,7 +181,9 @@ export function openResume({
       note =
         old.codeKey !== codeKey
           ? "The code changed since a stopped run, so this run started fresh."
-          : "The seed changed since a stopped run, so this run started fresh.";
+          : old.seed !== seed
+            ? "The seed changed since a stopped run, so this run started fresh."
+            : "The busy check setting changed since a stopped run, so this run started fresh.";
     }
     rmSync(file, { force: true });
   }

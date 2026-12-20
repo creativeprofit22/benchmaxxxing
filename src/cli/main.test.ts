@@ -636,3 +636,40 @@ test("outside git a stopped run can't be resumed, and the notes say so", async (
   expect(out[0]).toContain("Not in a git repository, so a stopped run will start over next time.");
   expect(existsSync(join(root, ".gg", "bench", "resume"))).toBe(false);
 });
+
+test("a stopped bench run starts fresh when only busyCheck changed", async () => {
+  const { root, out, deps } = setup(goodConfig);
+  const dir = join(root, ".gg", "bench", "resume");
+  let calls = 0;
+  const stopAfter30 = (opts: RunSlotOptions) => {
+    if (++calls > 30) throw new Error("power cut");
+    return fakeSlot(opts);
+  };
+  expect(
+    await main(["run", "bench.json", "--seed", "7"], { ...deps, slotRunner: stopAfter30 }),
+  ).toBe(1);
+  expect(readdirSync(dir)).toHaveLength(1);
+
+  // Same config hash (busyCheck "before-and-during" is left out of it), but a different check.
+  const stricter = { ...goodConfig, busyCheck: "before-and-during" };
+  expect(configHash(stricter as never)).toBe(configHash(goodConfig as never));
+  writeFileSync(join(root, "bench.json"), JSON.stringify(stricter));
+  const ran: string[] = [];
+  out.length = 0;
+  const again = {
+    ...deps,
+    runId: "run-2",
+    slotRunner: (opts: RunSlotOptions) => {
+      ran.push(String(opts.slot));
+      return fakeSlot(opts);
+    },
+  };
+  expect(await main(["run", "bench.json", "--seed", "7"], again)).toBe(0);
+  // Every slot ran again: the 16 noise-check runs and at least the 14 measured ones stored before.
+  expect(ran.filter((s) => s.startsWith("aa-"))).toHaveLength(16);
+  expect(ran.filter((s) => !s.startsWith("aa-")).length).toBeGreaterThanOrEqual(14);
+  expect(out[0]).toContain(
+    "The busy check setting changed since a stopped run, so this run started fresh.",
+  );
+  expect(out[0]).not.toContain("Picked up a stopped run");
+});

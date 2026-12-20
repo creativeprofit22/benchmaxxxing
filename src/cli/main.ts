@@ -376,6 +376,7 @@ export async function main(argv: readonly string[], deps: MainDeps = {}): Promis
       seed: givenSeed,
       newSeed: randomSeed,
       codeKey: (deps.codeKey ?? gitCodeKey)(root),
+      busyCheck: config.busyCheck ?? "auto",
     });
   } catch (e) {
     err(`bench: could not read the stored runs of a stopped run (${message(e)}); starting fresh.`);
