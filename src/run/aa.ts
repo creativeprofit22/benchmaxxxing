@@ -9,14 +9,21 @@ import { buildSchedule, type Slot } from "./schedule.ts";
 type Timing = Pick<SlotResult, "wallMs" | "exitCode" | "timedOut" | "signal"> & Readings;
 
 // disturbed: runs taken while the machine was busy; dropped: slots given up on after every re-run was busy;
+// busyKept: busy runs kept anyway once their re-runs ran out (they are in disturbed too);
 // unknown: good runs left out because the metric had no reading; tooSmall: left out because it read 0.
-type BusyCounts = { disturbed: number; dropped: number; unknown: number; tooSmall: number };
+type BusyCounts = {
+  disturbed: number;
+  dropped: number;
+  busyKept: number;
+  unknown: number;
+  tooSmall: number;
+};
 
 export type NoiseCheck =
   | ({ ok: true; noise: number } & BusyCounts)
   | ({ ok: false; verdict: string; reason: string } & BusyCounts);
 
-export type NoiseCheckArgs<R extends Timing = Timing> = LoopOptions & {
+export type NoiseCheckArgs<R extends Timing = Timing> = LoopOptions<R> & {
   baseline: string;
   items: readonly string[];
   repeats: number;
@@ -45,7 +52,7 @@ export async function checkNoise<R extends Timing>({
   ...loop
 }: NoiseCheckArgs<R>): Promise<NoiseCheck> {
   const slots = buildSchedule({ candidates: ["A", "B"], items, repeats, warmupRepeats, seed });
-  const { results, disturbed, dropped } = await runSlots({
+  const { results, disturbed, dropped, busyKept } = await runSlots({
     ...loop,
     slots,
     runOne: (slot) => runOne(slot, baseline),
@@ -62,7 +69,13 @@ export async function checkNoise<R extends Timing>({
   }
   const ci = pairedBootstrap(sides.A as ByItem, sides.B as ByItem, { seed });
   const aa = noiseFromAA(ci);
-  const counts = { disturbed: disturbed.length, dropped: dropped.length, unknown, tooSmall };
+  const counts = {
+    disturbed: disturbed.length,
+    dropped: dropped.length,
+    busyKept,
+    unknown,
+    tooSmall,
+  };
   if (aa.passed && aa.noise !== undefined) return { ok: true, noise: aa.noise, ...counts };
   const reason =
     dropped.length > 0

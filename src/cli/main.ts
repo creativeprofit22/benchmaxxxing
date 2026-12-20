@@ -14,6 +14,7 @@ import type { Fetch } from "../connect/fresh.ts";
 import type { Registry } from "../contract/registry.ts";
 import { parseArgs } from "node:util";
 import type { RunSlotOptions, SlotResult } from "../run/command.ts";
+import { learnDir, learnedStore } from "../run/learned.ts";
 import type { LoadSource } from "../run/load.ts";
 import { compareAll, type CompareAllResult } from "./compare.ts";
 import { driveAgentRun } from "./agent-run.ts";
@@ -26,6 +27,7 @@ import { executeLoop } from "./loop.ts";
 import { loadLoopConfig } from "./loop-config.ts";
 import { executePlan, PILOT_RUNS, pilotSize } from "./plan.ts";
 import { executeRun, type CommandRunRecord, type RunReport } from "./run.ts";
+import { gitCodeKey, openResume, type CodeKeyFn } from "./resume.ts";
 import { renderRun } from "./table.ts";
 
 export const USAGE = [
@@ -55,6 +57,10 @@ export type MainDeps = {
   agentTempBase?: string;
   // bench loop's single question; defaults to one line from stdin.
   confirm?: (question: string) => Promise<string>;
+  // Folder of the machine memory (learned.json); defaults to BENCH_LEARN_DIR, else ~/.gg/bench.
+  learnDir?: string;
+  // What code is being measured, for resuming a stopped bench run; null outside git.
+  codeKey?: CodeKeyFn;
 };
 
 const andList = (xs: string[]) =>
@@ -93,7 +99,7 @@ export function commandReport(config: Config, seed: number, r: CompareAllResult)
   if (Object.keys(r.versions).length > 0) record.versions = r.versions;
 
   const warnings = r.warnings;
-  if (!ok) return { ok, record, display: [text, ...warnings].join("\n") };
+  if (!ok) return { ok, record, display: [text, ...r.notes, ...warnings].join("\n") };
   const notes: string[] = [];
   for (const o of outcomes) {
     const own = explainParts(o).own.join(" ");
@@ -105,7 +111,7 @@ export function commandReport(config: Config, seed: number, r: CompareAllResult)
   if (versions.length > 0) {
     notes.push(`Versions: ${versions.map(([name, v]) => `${name} ${v}`).join("; ")}.`);
   }
-  notes.push(...warnings);
+  notes.push(...r.notes, ...warnings);
   const display = renderRun({
     candidates: config.candidates.map((c) => c.name),
     items: config.items,
@@ -221,6 +227,7 @@ export async function main(argv: readonly string[], deps: MainDeps = {}): Promis
         slotRunner: deps.slotRunner,
         load: deps.load,
         sleep: deps.sleep,
+        learned: learnedStore(deps.learnDir ?? learnDir()),
         now: deps.now,
         loopId: deps.runId,
         out,
@@ -327,13 +334,13 @@ export async function main(argv: readonly string[], deps: MainDeps = {}): Promis
     }
   }
   const config = loaded.config;
-  const seed =
-    seedText !== undefined
-      ? Number(seedText)
-      : (config.seed ?? Math.floor(Math.random() * 2 ** 31));
+  const randomSeed = () => Math.floor(Math.random() * 2 ** 31);
+  const givenSeed = seedText !== undefined ? Number(seedText) : config.seed;
   const yours = config.candidates[config.candidates.length - 1]!;
   const rivals = config.candidates.slice(0, -1).map((c) => c.name);
+  const learned = learnedStore(deps.learnDir ?? learnDir());
   if (command === "plan") {
+    const seed = givenSeed ?? randomSeed();
     const runs = runsText !== undefined ? Number(runsText) : PILOT_RUNS;
     err(
       `bench: pilot of ${count(pilotSize(runs, config.items.length))} runs each of ${andList(config.candidates.map((c) => c.name))}, seed ${seed}`,
@@ -349,6 +356,7 @@ export async function main(argv: readonly string[], deps: MainDeps = {}): Promis
         slotRunner: deps.slotRunner,
         load: deps.load,
         sleep: deps.sleep,
+        learned,
         log: err,
       });
       out(advice.text);
@@ -358,6 +366,22 @@ export async function main(argv: readonly string[], deps: MainDeps = {}): Promis
       return 1;
     }
   }
+  const root = deps.root ?? cwd;
+  let resume;
+  try {
+    resume = openResume({
+      root,
+      configHash: configHash(config),
+      configPath: resolve(cwd, file),
+      seed: givenSeed,
+      newSeed: randomSeed,
+      codeKey: (deps.codeKey ?? gitCodeKey)(root),
+    });
+  } catch (e) {
+    err(`bench: could not read the stored runs of a stopped run (${message(e)}); starting fresh.`);
+    resume = undefined;
+  }
+  const seed = resume?.seed ?? givenSeed ?? randomSeed();
   err(
     `bench: comparing ${yours.name} with ${rivals.join(", ")}, up to ${count(config.maxRuns)} runs, seed ${seed}`,
   );
@@ -379,6 +403,8 @@ export async function main(argv: readonly string[], deps: MainDeps = {}): Promis
           runSlot: ctx.runSlot,
           load: deps.load,
           sleep: deps.sleep,
+          learned,
+          ...(resume ? { resume } : {}),
         });
         return commandReport(config, seed, result);
       },

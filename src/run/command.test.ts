@@ -6,14 +6,21 @@ test("no pilot runs: the first-run ceiling, 10 minutes by default", () => {
   expect(slotTimeoutMs({ pilotMs: [], firstRunCeilingMs: 1234 })).toBe(1234);
 });
 
-test("with pilots: median × 5 by default, or a custom factor", () => {
-  expect(slotTimeoutMs({ pilotMs: [100, 300, 200] })).toBe(1000);
-  expect(slotTimeoutMs({ pilotMs: [100, 300, 200], factor: 2 })).toBe(400);
-  expect(slotTimeoutMs({ pilotMs: [100, 200] })).toBe(750);
+test("with pilots: median × 5 by default, at least twice the slowest, never under 30 s", () => {
+  const floorMs = 0;
+  expect(slotTimeoutMs({ pilotMs: [100, 300, 200], floorMs })).toBe(1000);
+  expect(slotTimeoutMs({ pilotMs: [100, 300, 200], factor: 2, floorMs })).toBe(600);
+  expect(slotTimeoutMs({ pilotMs: [100, 200], floorMs })).toBe(750);
+  expect(slotTimeoutMs({ pilotMs: [100, 200] })).toBe(30_000);
+});
+
+test("remembered times stand in before this run has any", () => {
+  expect(slotTimeoutMs({ pilotMs: [], rememberedMs: [20_000, 20_000] })).toBe(100_000);
+  expect(slotTimeoutMs({ pilotMs: [10_000], rememberedMs: [99_000] })).toBe(50_000);
 });
 
 test("non-finite pilot times are ignored", () => {
-  expect(slotTimeoutMs({ pilotMs: [Number.NaN, 100, Infinity] })).toBe(500);
+  expect(slotTimeoutMs({ pilotMs: [Number.NaN, 100, Infinity], floorMs: 0 })).toBe(500);
   expect(slotTimeoutMs({ pilotMs: [Number.NaN], firstRunCeilingMs: 42 })).toBe(42);
 });
 

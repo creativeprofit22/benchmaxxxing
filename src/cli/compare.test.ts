@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import type { RunSlotOptions, SlotResult } from "../run/command.ts";
 import type { LoadSource } from "../run/load.ts";
-import { compare, commandFor, relativeGain } from "./compare.ts";
+import { commandKey, learnedStore, type LearnedStore } from "../run/learned.ts";
+import { compare, compareAll, commandFor, relativeGain } from "./compare.ts";
 import type { Config } from "./config.ts";
 
 type SlotCall = Omit<RunSlotOptions, "runId" | "root">;
@@ -141,10 +142,26 @@ test("the A/A check runs only the baseline, then raises minEffect to its noise",
   expect(o.minEffect).toBeGreaterThan(0);
 });
 
-test("a machine that stays busy during the A/A check ends too noisy before comparing", async () => {
+test("a machine that stays busy keeps successful runs once their re-runs ran out, and counts them", async () => {
   let t = 0;
   const busy: LoadSource = { snapshot: () => ((t += 100), { busyMs: t, totalMs: t }) };
-  const { calls, runSlot } = fakeRunner({ old: () => 100, new: () => 50 });
+  const o = await compare({
+    config: config({ aaRepeats: 2, maxRuns: 20 }),
+    seed: 6,
+    ...fakeRunner({ old: () => 100, new: () => 50 }),
+    load: busy,
+    sleep: noSleep,
+  });
+  expect(o.category).toBe("win");
+  expect(o.runs.busyKept).toBeGreaterThan(0);
+  expect(o.runs.redone).toBeGreaterThan(0);
+  expect(o.runs.dropped).toBe(0);
+});
+
+test("failing runs on a machine that stays busy are dropped, so the A/A check ends too noisy", async () => {
+  let t = 0;
+  const busy: LoadSource = { snapshot: () => ((t += 100), { busyMs: t, totalMs: t }) };
+  const { calls, runSlot } = fakeRunner({ old: () => 100, new: () => 50 }, { old: 1 });
   const o = await compare({
     config: config({ aaRepeats: 2 }),
     seed: 6,
@@ -156,27 +173,6 @@ test("a machine that stays busy during the A/A check ends too noisy before compa
   expect(o.runs.dropped).toBeGreaterThan(0);
   expect(o.runs.redone).toBeGreaterThan(0);
   expect(calls.every((c) => String(c.slot).startsWith("aa-"))).toBe(true);
-});
-
-test("runs taken while the machine was busy are re-done and counted", async () => {
-  // The first two slots see a fully busy machine; after that it is idle.
-  let calls = 0;
-  const load: LoadSource = {
-    snapshot: () => {
-      calls++;
-      return { busyMs: Math.min(calls, 6) * 100, totalMs: calls * 100 };
-    },
-  };
-  const o = await compare({
-    config: config(),
-    seed: 7,
-    ...fakeRunner({ old: (n) => 100 + wobble(n), new: (n) => 80 + wobble(n) }),
-    load,
-    sleep: noSleep,
-  });
-  expect(o.category).toBe("win");
-  expect(o.runs.redone).toBe(2);
-  expect(o.runs.dropped).toBe(0);
 });
 
 // Load that reads fully busy only across a run that called makeBusy(); idle otherwise.
@@ -197,6 +193,52 @@ function burstLoad() {
   return { load, makeBusy: () => void (pending = true) };
 }
 
+test("runs the machine got busy during are re-done and counted", async () => {
+  // Something else loads the machine during the first two runs; waiting beforehand can't avoid it.
+  const { load, makeBusy } = burstLoad();
+  const inner = fakeRunner({ old: (n) => 100 + wobble(n), new: (n) => 80 + wobble(n) });
+  const o = await compare({
+    config: config(),
+    seed: 7,
+    runSlot: async (opts) => {
+      if (inner.calls.length < 2) makeBusy();
+      return inner.runSlot(opts);
+    },
+    load,
+    sleep: noSleep,
+  });
+  expect(o.category).toBe("win");
+  expect(o.runs.redone).toBe(2);
+  expect(o.runs.dropped).toBe(0);
+  expect(o.runs.busyKept).toBeUndefined();
+});
+
+test("a machine that is busy before a run is waited out, not re-done", async () => {
+  // Busy for the first 3 s, then quiet: the first run waits for a quiet second.
+  let t = 0;
+  let busy = 0;
+  const load: LoadSource = {
+    snapshot: () => {
+      t += 250;
+      if (t <= 3000) busy += 250;
+      return { busyMs: busy, totalMs: t };
+    },
+  };
+  const waits: number[] = [];
+  const o = await compare({
+    config: config(),
+    seed: 7,
+    ...fakeRunner({ old: (n) => 100 + wobble(n), new: (n) => 80 + wobble(n) }),
+    load,
+    sleep: async (ms) => void waits.push(ms),
+  });
+  expect(o.category).toBe("win");
+  expect(o.runs.redone).toBe(0);
+  // The 2 s idle reading, then polls every 250 ms.
+  expect(waits[0]).toBe(2000);
+  expect(waits.slice(1).every((ms) => ms === 250)).toBe(true);
+});
+
 for (const how of ["times out", "crashes"] as const) {
   for (const aaRepeats of [0, 2]) {
     test(`a run that ${how} on a busy machine is re-done, not a failure (A/A ${aaRepeats})`, async () => {
@@ -204,14 +246,19 @@ for (const how of ["times out", "crashes"] as const) {
       const inner = fakeRunner({ old: (n) => 100 + wobble(n), new: (n) => 80 + wobble(n) });
       let spoiled = 0;
       const spoil = aaRepeats > 0 ? "old" : "new";
+      let timedOut: SlotResult | undefined;
       const runSlot = async (opts: SlotCall): Promise<SlotResult> => {
+        // The runner's one retry at double the limit times out too, without shifting the fake's timings.
+        if (timedOut && String(opts.slot).endsWith("-retry")) return timedOut;
         const r = await inner.runSlot(opts);
         // The second run of the spoiled candidate is hit by a busy machine, once.
         if (opts.cmd[0] !== spoil || ++spoiled !== 2) return r;
         makeBusy();
-        return how === "times out"
-          ? { ...r, timedOut: true, exitCode: null, signal: "SIGKILL" }
-          : { ...r, exitCode: 9 };
+        if (how === "times out") {
+          timedOut = { ...r, timedOut: true, exitCode: null, signal: "SIGKILL" };
+          return timedOut;
+        }
+        return { ...r, exitCode: 9 };
       };
       const o = await compare({
         config: config({ aaRepeats }),
@@ -227,8 +274,8 @@ for (const how of ["times out", "crashes"] as const) {
   }
 }
 
-test("pilot timeouts: the first run gets the ceiling, later runs the median times the factor", async () => {
-  const { calls, runSlot } = fakeRunner({ old: () => 100, new: () => 50 });
+test("pilot timeouts: the first run gets the ceiling, later runs the median times the factor, at least 30 s", async () => {
+  const { calls, runSlot } = fakeRunner({ old: () => 20_000, new: () => 5_000 });
   await compare({
     config: config({ timeoutFactor: 3 }),
     seed: 8,
@@ -238,8 +285,44 @@ test("pilot timeouts: the first run gets the ceiling, later runs the median time
   });
   const old = calls.filter((c) => c.cmd[0] === "old");
   expect(old[0]!.timeoutMs).toBe(600_000);
-  expect(old[1]!.timeoutMs).toBe(300);
-  expect(calls.filter((c) => c.cmd[0] === "new")[1]!.timeoutMs).toBe(150);
+  expect(old[1]!.timeoutMs).toBe(60_000);
+  expect(calls.filter((c) => c.cmd[0] === "new")[1]!.timeoutMs).toBe(30_000);
+});
+
+test("a slow-but-fine run after a fast pilot is retried at double the limit, not a failure", async () => {
+  let oldRuns = 0;
+  const calls: SlotCall[] = [];
+  const runSlot = async (opts: SlotCall): Promise<SlotResult> => {
+    calls.push(opts);
+    const isOld = opts.cmd[0] === "old";
+    // The fifth old run and its retry take 45 s; everything else about 1 s.
+    const n = isOld ? ++oldRuns : 0;
+    const wallMs = n === 5 || n === 6 ? 45_000 : (isOld ? 1_000 : 800) + wobble(calls.length);
+    const timedOut = wallMs > opts.timeoutMs;
+    return {
+      wallMs: timedOut ? opts.timeoutMs : wallMs,
+      exitCode: timedOut ? null : 0,
+      timedOut,
+      signal: null,
+      peakMemoryBytes: 1000,
+      cpuMs: 10,
+      cpuScope: "tree",
+      stdoutPath: `/runs/${opts.slot}/stdout.txt`,
+      stderrPath: `/runs/${opts.slot}/stderr.txt`,
+    };
+  };
+  const o = await compare({
+    config: config({ maxRuns: 40 }),
+    seed: 3,
+    runSlot,
+    load: idle,
+    sleep: noSleep,
+  });
+  expect(o.category).not.toBe("failed");
+  expect(o.failure).toBeUndefined();
+  const retry = calls.find((c) => String(c.slot).endsWith("-retry"))!;
+  expect(retry.timeoutMs).toBe(60_000);
+  expect(calls[calls.indexOf(retry) - 1]!.timeoutMs).toBe(30_000);
 });
 
 test("a crashing candidate stops the run and names it with its error output", async () => {
@@ -329,31 +412,31 @@ test("runs with no memory reading are left out of the statistics and counted", a
 });
 
 test("the candidate's own CPU time reaches the busy guard", async () => {
-  // Three snapshots per slot (before gap, start, end); 90% busy only while a run is going.
-  let i = 0;
-  let busyMs = 0;
-  const busyDuringRuns: LoadSource = {
-    snapshot: () => {
-      if (i++ % 3 === 2) busyMs += 900;
-      return { busyMs, totalMs: i * 1000 };
-    },
-  };
-  const own = (cpuMs: number | null) =>
-    compare({
+  // Idle between runs; each run adds 900 ms busy out of 1000 ms.
+  const own = (cpuMs: number | null) => {
+    const clock = { busyMs: 0, totalMs: 0 };
+    const busyDuringRuns: LoadSource = {
+      snapshot: () => ((clock.totalMs += 100), { ...clock }),
+    };
+    const inner = fakeRunner(
+      { old: (n) => 100 + wobble(n), new: (n) => 80 + wobble(n) },
+      {},
+      { old: () => ({ cpuMs }), new: () => ({ cpuMs }) },
+    );
+    return compare({
       config: config({ maxRuns: 20 }),
       seed: 6,
-      ...fakeRunner(
-        { old: (n) => 100 + wobble(n), new: (n) => 80 + wobble(n) },
-        {},
-        { old: () => ({ cpuMs }), new: () => ({ cpuMs }) },
-      ),
+      runSlot: async (opts) => {
+        clock.busyMs += 900;
+        clock.totalMs += 900;
+        return inner.runSlot(opts);
+      },
       load: busyDuringRuns,
       sleep: noSleep,
     });
+  };
   // All of the busy time is the candidate itself, so nothing is re-done.
   expect((await own(900)).runs.redone).toBe(0);
-  i = 0;
-  busyMs = 0;
   expect((await own(null)).runs.redone).toBeGreaterThan(0);
 });
 
@@ -649,4 +732,84 @@ test("a comparison that has its answer stops counting runs while another one goe
   const [pw, ab] = r.outcomes;
   expect(pw!.category).toBe("win");
   expect(ab!.runs.used).toBeGreaterThan(pw!.runs.used);
+});
+
+test("a candidate whose runs always look busy while they run is checked only before them, and the notes say so", async () => {
+  // Every run of "new" loads the machine in processes outside its own tree (cpuMs unknown).
+  const { load, makeBusy } = burstLoad();
+  const inner = fakeRunner(
+    { old: (n) => 100 + wobble(n), new: (n) => 80 + wobble(n) },
+    {},
+    { new: () => ({ cpuMs: null }) },
+  );
+  const r = await compareAll({
+    config: config({ maxRuns: 40 }),
+    seed: 4,
+    runSlot: async (opts) => {
+      if (opts.cmd[0] === "new") makeBusy();
+      return inner.runSlot(opts);
+    },
+    load,
+    sleep: noSleep,
+  });
+  expect(r.outcomes[0]!.category).toBe("win");
+  // Only its first 3 runs were re-done before it switched.
+  expect(r.outcomes[0]!.runs.redone).toBe(3);
+  expect(r.notes).toEqual([
+    "Checked for a busy machine only before each run of new after its first 3 runs all looked busy while they ran (likely its own helper processes).",
+  ]);
+
+  // An explicit busyCheck wins: every busy run of "new" is re-done and none switch.
+  const strict = await compareAll({
+    config: config({ maxRuns: 10, busyCheck: "before-and-during" }),
+    seed: 4,
+    runSlot: async (opts) => {
+      if (opts.cmd[0] === "new") makeBusy();
+      return inner.runSlot(opts);
+    },
+    load,
+    sleep: noSleep,
+  });
+  expect(strict.notes).toEqual([]);
+  expect(strict.outcomes[0]!.runs.busyKept).toBeGreaterThan(0);
+});
+
+test("remembered run times set the first time limit, and remembered busy readings start before-only", async () => {
+  const cfg = config({ items: ["a"], maxRuns: 10 });
+  const [old, mine] = cfg.candidates;
+  const memory = {
+    idle: [],
+    commands: {
+      [commandKey(old.command, old.args, "a")]: {
+        times: [40_000, 40_000, 40_000],
+        quietRuns: 0,
+        busyDuring: 0,
+        calmMs: [],
+      },
+      [commandKey(mine.command, mine.args, "a")]: {
+        times: [],
+        quietRuns: 10,
+        busyDuring: 10,
+        calmMs: [],
+      },
+    },
+  };
+  const learned: LearnedStore = { ...learnedStore(undefined), memory };
+  const { calls, runSlot } = fakeRunner({
+    old: (n) => 100 + wobble(n),
+    new: (n) => 80 + wobble(n),
+  });
+  const r = await compareAll({
+    config: cfg,
+    seed: 2,
+    runSlot,
+    load: idle,
+    sleep: noSleep,
+    learned,
+  });
+  expect(calls.find((c) => c.cmd[0] === "old")!.timeoutMs).toBe(200_000);
+  expect(calls.find((c) => c.cmd[0] === "new")!.timeoutMs).toBe(600_000);
+  expect(r.notes).toEqual([
+    "Checked for a busy machine only before each run of new: earlier runs always looked busy while they ran.",
+  ]);
 });

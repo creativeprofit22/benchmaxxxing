@@ -6,13 +6,16 @@ import { PRUNE_DEFAULTS, shouldPrune, type PruneOptions } from "../core/prune.ts
 import { seedFrom } from "../core/rng.ts";
 import { decideStop, type StopResult } from "../core/sequential.ts";
 import { median } from "../core/stats.ts";
-import { compareAfterAA } from "../run/aa.ts";
+import { checkNoise } from "../run/aa.ts";
 import { BUILTIN_METRICS, metricReading, type SlotResult } from "../run/command.ts";
+import type { LearnedStore } from "../run/learned.ts";
 import type { LoadSource } from "../run/load.ts";
 import { runSlots } from "../run/loop.ts";
-import { buildSchedule } from "../run/schedule.ts";
+import { buildSchedule, type Slot } from "../run/schedule.ts";
+import { adaptive } from "./adapt.ts";
 import type { Config, Direction } from "./config.ts";
-import type { Outcome, RunCounts } from "./explain.ts";
+import { count, VERDICT_CATEGORIES, type Outcome, type RunCounts } from "./explain.ts";
+import type { ResumeStore, StoredAa } from "./resume.ts";
 import type { RunContext } from "./run.ts";
 import {
   createRunner,
@@ -37,6 +40,10 @@ export type CompareOptions = {
   sleep?: (ms: number) => Promise<unknown>;
   // Drops a clearly worse candidate early, item by item; only with 2 candidates and at least minTasks items.
   prune?: Pick<PruneOptions, "minTasks" | "pThreshold">;
+  // Machine memory (busy line, time limits, busy check); none means starting blind.
+  learned?: LearnedStore;
+  // Stored runs of a stopped bench run with the same config, seed and code (bench run only).
+  resume?: ResumeStore;
 };
 
 // Candidate -> item -> reading name -> median over the good measured runs.
@@ -50,6 +57,8 @@ export type CompareAllResult = {
   // First line of each candidate's version check output.
   versions: Record<string, string>;
   warnings: string[];
+  // Plain sentences for the run notes: resumed runs, candidates checked only before their runs.
+  notes: string[];
 };
 
 // Positive when B is better: the share of A's value that B saves (or adds, for "higher").
@@ -76,14 +85,12 @@ export async function compareAll(opts: CompareOptions): Promise<CompareAllResult
   const yours = cands[cands.length - 1]!;
   const rivals = cands.slice(0, -1);
   const first = cands[0];
-  const loop = {
-    load: opts.load,
-    sleep: opts.sleep,
-    checkDuring: config.busyCheck !== "before",
-  };
-  const runner = createRunner(config, opts.runSlot);
+  const ad = adaptive({ config, load: opts.load, sleep: opts.sleep, learned: opts.learned });
+  const runner = createRunner(config, opts.runSlot, { remembered: ad.remembered });
   const byName = new Map(cands.map((c) => [c.name, c]));
+  const resume = opts.resume;
   const warnings: string[] = [];
+  const notes: string[] = [];
 
   const outcome = (
     rival: string,
@@ -121,7 +128,16 @@ export async function compareAll(opts: CompareOptions): Promise<CompareAllResult
         }
       }
     }
-    return { outcomes, tally: runner.tally, medians, versions, warnings };
+    // A run with its answer needs no resume; failures, noise and interruptions keep the stored runs.
+    if (outcomes.every((o) => VERDICT_CATEGORIES.includes(o.category))) resume?.finish();
+    return {
+      outcomes,
+      tally: runner.tally,
+      medians,
+      versions,
+      warnings,
+      notes: [...notes, ...ad.notes()],
+    };
   };
 
   const measure = async (noise: number): Promise<Outcome[]> => {
@@ -155,17 +171,29 @@ export async function compareAll(opts: CompareOptions): Promise<CompareAllResult
     let dropped = 0;
     let unknown = 0;
     let tooSmall = 0;
-    const hooks = runner.hooks((slot) => byName.get(slot.candidate)!);
+    let busyKept = 0;
+    const who = (slot: Slot) => byName.get(slot.candidate)!;
+    const hooks = runner.hooks(who);
+    const loop = ad.loop(who, runner);
     for (let i = 0; i < slots.length; i += BATCH_SLOTS) {
       const out = await runSlots<Run>({
         ...loop,
         slots: slots.slice(i, i + BATCH_SLOTS),
-        runOne: (slot) => runner.run(byName.get(slot.candidate)!, slot.item, ""),
-        onKept: (kept) => runner.keep(kept.slot.candidate, kept, true),
+        runOne: (slot) => runner.run(who(slot), slot.item, ""),
+        onKept: (kept) => {
+          runner.keep(kept.slot.candidate, kept, true);
+          ad.kept(who(kept.slot), kept);
+          if (!kept.resumed && !runner.failure()) {
+            resume?.saveRun(kept.slot, kept.result, kept.busy === true);
+          }
+        },
+        ...(resume ? { done: (slot: Slot) => resume.stored(slot) } : {}),
         ...hooks,
       });
+      ad.learned.flush();
       redone += out.disturbed.filter((d) => d.requeued).length;
       dropped += out.dropped.length;
+      busyKept += out.busyKept;
       if (runner.failure()) break;
       for (const { slot, result } of out.results) {
         if (slot.phase !== "measure" || !succeeded(result)) continue;
@@ -244,7 +272,14 @@ export async function compareAll(opts: CompareOptions): Promise<CompareAllResult
         }
       }
     }
-    const shared = { max: config.maxRuns, redone, dropped, unknown, tooSmall };
+    const shared = {
+      max: config.maxRuns,
+      redone,
+      dropped,
+      unknown,
+      tooSmall,
+      ...(busyKept > 0 ? { busyKept } : {}),
+    };
     const failure = runner.failure();
     if (failure) {
       return comps.map((c) =>
@@ -272,10 +307,20 @@ export async function compareAll(opts: CompareOptions): Promise<CompareAllResult
   const prepared = await prepareRun(config, opts.runSlot);
   try {
     if (!prepared.ok) return result(allFailed(noRuns(), prepared.failure), prepared.versions);
+    if (resume?.note) notes.push(resume.note);
+    if (resume && (resume.reused > 0 || resume.aa)) {
+      notes.push(
+        `Picked up a stopped run of the same code: ${count(resume.reused)} stored run${resume.reused === 1 ? "" : "s"} reused${resume.aa ? " and the noise check not run again" : ""}.`,
+      );
+    }
+    await ad.start();
     if (config.aaRepeats === 0) return result(await measure(0), prepared.versions);
-    const aaHooks = runner.hooks(() => first);
-    const aa = await compareAfterAA<Outcome[], Run>({
-      ...loop,
+    if (resume?.aa) {
+      const { noise, ...counts } = resume.aa;
+      return result(withCounts(await measure(noise), counts), prepared.versions);
+    }
+    const aa = await checkNoise<Run>({
+      ...ad.loop(() => first, runner),
       baseline: first.name,
       items: config.items,
       repeats: config.aaRepeats,
@@ -283,33 +328,26 @@ export async function compareAll(opts: CompareOptions): Promise<CompareAllResult
       seed: seedFrom(`${seed}:aa`),
       metric: config.metric,
       runOne: (slot) => runner.run(first, slot.item, "aa-"),
-      onKept: (kept) => runner.keep(first.name, kept, false),
-      ...aaHooks,
-      compare: measure,
+      onKept: (kept) => {
+        runner.keep(first.name, kept, false);
+        ad.kept(first, kept);
+      },
+      ...runner.hooks(() => first),
     });
-    const aaRedone = aa.disturbed - aa.dropped;
-    if (aa.ok) {
-      return result(
-        aa.result.map((r) => ({
-          ...r,
-          runs: {
-            ...r.runs,
-            redone: r.runs.redone + aaRedone,
-            dropped: r.runs.dropped + aa.dropped,
-            unknown: r.runs.unknown + aa.unknown,
-            tooSmall: r.runs.tooSmall + aa.tooSmall,
-          },
-        })),
-        prepared.versions,
-      );
-    }
-    const runs = {
-      ...noRuns(),
-      redone: aaRedone,
+    ad.learned.flush();
+    const counts: AaCounts = {
+      redone: aa.disturbed - aa.dropped - aa.busyKept,
       dropped: aa.dropped,
+      busyKept: aa.busyKept,
       unknown: aa.unknown,
       tooSmall: aa.tooSmall,
     };
+    if (aa.ok) {
+      if (!runner.failure()) resume?.saveAa({ noise: aa.noise, ...counts });
+      return result(withCounts(await measure(aa.noise), counts), prepared.versions);
+    }
+    const runs = withCounts([outcome(first.name, "too-noisy", { runs: noRuns() })], counts)[0]!
+      .runs;
     const failure = runner.failure();
     return result(
       failure
@@ -321,6 +359,26 @@ export async function compareAll(opts: CompareOptions): Promise<CompareAllResult
     const warning = await teardownRun(config, opts.runSlot);
     if (warning) warnings.push(warning);
   }
+}
+
+type AaCounts = Omit<StoredAa, "noise">;
+
+// The A/A check's own counts added to every comparison's.
+function withCounts(outcomes: Outcome[], c: AaCounts): Outcome[] {
+  return outcomes.map((o) => {
+    const busyKept = (o.runs.busyKept ?? 0) + c.busyKept;
+    return {
+      ...o,
+      runs: {
+        ...o.runs,
+        redone: o.runs.redone + c.redone,
+        dropped: o.runs.dropped + c.dropped,
+        unknown: o.runs.unknown + c.unknown,
+        tooSmall: o.runs.tooSmall + c.tooSmall,
+        ...(busyKept > 0 ? { busyKept } : {}),
+      },
+    };
+  });
 }
 
 // The two-candidate comparison bench loop uses: the first candidate is the baseline.

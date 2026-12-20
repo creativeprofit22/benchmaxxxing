@@ -47,7 +47,8 @@ export type Config = {
   // "count": a failed run is tallied and left out of the statistics instead of stopping the run;
   // parseConfig always fills it in, configs built in code may leave it out ("stop").
   onFailure?: OnFailure;
-  // "before": the busy guard skips the during-run check (launched apps, services); left out means both.
+  // "before": the busy guard skips the during-run check (launched apps, services); "before-and-during"
+  // always checks both; left out, bench chooses per candidate from what it measures.
   busyCheck?: BusyCheck;
   setup?: Step;
   teardown?: Step;
@@ -66,7 +67,6 @@ export const CONFIG_DEFAULTS = Object.freeze({
   aaRepeats: 5,
   sampleIntervalMs: 50,
   onFailure: "stop",
-  busyCheck: "before-and-during",
 } as const);
 
 const FIELDS = [
@@ -276,9 +276,9 @@ export function parseConfig(raw: unknown): ConfigResult {
     '"stop" (a failed run stops the comparison) or "count" (failed runs are counted)',
   );
 
-  const busyCheck = pick<BusyCheck>(
+  const busyCheck = pick<BusyCheck | undefined>(
     "busyCheck",
-    d.busyCheck,
+    undefined,
     (v) => v === "before-and-during" || v === "before",
     '"before-and-during" (skip runs the machine was busy before or during) or "before" ' +
       "(only before; for commands that launch apps or services whose load is part of the run)",
@@ -304,8 +304,8 @@ export function parseConfig(raw: unknown): ConfigResult {
     aaRepeats,
     sampleIntervalMs,
     onFailure,
-    busyCheck,
   };
+  if (busyCheck !== undefined) config.busyCheck = busyCheck;
   if (seed !== undefined) config.seed = seed;
   if (setup) config.setup = setup;
   if (teardown) config.teardown = teardown;

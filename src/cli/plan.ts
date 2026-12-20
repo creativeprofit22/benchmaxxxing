@@ -12,10 +12,12 @@ import {
   type RunSlotOptions,
   type SlotResult,
 } from "../run/command.ts";
+import type { LearnedStore } from "../run/learned.ts";
 import type { LoadSource } from "../run/load.ts";
 import { runSlots } from "../run/loop.ts";
 import { withRun } from "../run/retention.ts";
-import { buildSchedule } from "../run/schedule.ts";
+import { buildSchedule, type Slot } from "../run/schedule.ts";
+import { adaptive } from "./adapt.ts";
 import { relativeGain, WARMUP_REPEATS } from "./compare.ts";
 import type { Config } from "./config.ts";
 import { count, percent, runNotes } from "./explain.ts";
@@ -37,6 +39,8 @@ export type PilotOptions = {
   runSlot: SlotFn;
   load?: LoadSource;
   sleep?: (ms: number) => Promise<unknown>;
+  // Machine memory (busy line, time limits, busy check); none means starting blind.
+  learned?: LearnedStore;
 };
 
 export type PilotData = {
@@ -53,6 +57,10 @@ export type PilotData = {
   redone: number;
   unknown: number;
   tooSmall: number;
+  // Good runs taken on a busy machine, kept once their re-runs ran out.
+  busyKept?: number;
+  // Plain sentences, such as candidates checked for a busy machine only before their runs.
+  notes?: string[];
 };
 
 export type Pilot = (
@@ -74,12 +82,8 @@ export async function runPilot(opts: PilotOptions): Promise<Pilot> {
   const A = cands[0];
   const yours = cands[cands.length - 1]!;
   const rivals = cands.slice(0, -1);
-  const loop = {
-    load: opts.load,
-    sleep: opts.sleep,
-    checkDuring: config.busyCheck !== "before",
-  };
-  const runner = createRunner(config, opts.runSlot);
+  const ad = adaptive({ config, load: opts.load, sleep: opts.sleep, learned: opts.learned });
+  const runner = createRunner(config, opts.runSlot, { remembered: ad.remembered });
   const failed = (): Extract<Pilot, { kind: "failed" }> | undefined => {
     const f = runner.failure();
     return f ? { kind: "failed", ...f } : undefined;
@@ -101,9 +105,11 @@ export async function runPilot(opts: PilotOptions): Promise<Pilot> {
     let redone = 0;
     let unknown = 0;
     let tooSmall = 0;
+    let busyKept = 0;
+    await ad.start();
     if (config.aaRepeats > 0) {
       const aa = await checkNoise({
-        ...loop,
+        ...ad.loop(() => A, runner),
         baseline: A.name,
         items: config.items,
         repeats: config.aaRepeats,
@@ -111,20 +117,26 @@ export async function runPilot(opts: PilotOptions): Promise<Pilot> {
         seed: seedFrom(`${seed}:aa`),
         metric: config.metric,
         runOne: (slot) => runner.run(A, slot.item, "aa-"),
-        onKept: (kept) => runner.keep(A.name, kept, false),
+        onKept: (kept) => {
+          runner.keep(A.name, kept, false);
+          ad.kept(A, kept);
+        },
         ...runner.hooks(() => A),
       });
+      ad.learned.flush();
       if (failed()) return failed()!;
       if (!aa.ok) return { kind: "too-noisy", reason: aa.reason };
       noise = aa.noise;
-      redone += aa.disturbed - aa.dropped;
+      redone += aa.disturbed - aa.dropped - aa.busyKept;
+      busyKept += aa.busyKept;
       unknown += aa.unknown;
       tooSmall += aa.tooSmall;
     }
 
     const byName = new Map(cands.map((c) => [c.name, c]));
+    const who = (slot: Slot) => byName.get(slot.candidate)!;
     const out = await runSlots({
-      ...loop,
+      ...ad.loop(who, runner),
       slots: buildSchedule({
         candidates: cands.map((c) => c.name),
         items: config.items,
@@ -132,13 +144,18 @@ export async function runPilot(opts: PilotOptions): Promise<Pilot> {
         warmupRepeats: WARMUP_REPEATS,
         seed,
       }),
-      runOne: (slot) => runner.run(byName.get(slot.candidate)!, slot.item, ""),
-      onKept: (kept) => runner.keep(kept.slot.candidate, kept, true),
-      ...runner.hooks((slot) => byName.get(slot.candidate)!),
+      runOne: (slot) => runner.run(who(slot), slot.item, ""),
+      onKept: (kept) => {
+        runner.keep(kept.slot.candidate, kept, true);
+        ad.kept(who(kept.slot), kept);
+      },
+      ...runner.hooks(who),
     });
+    ad.learned.flush();
     if (failed()) return failed()!;
     if (out.dropped.length > 0) return { kind: "too-noisy", reason: dropped(out.dropped.length) };
-    redone += out.disturbed.length;
+    redone += out.disturbed.filter((d) => d.requeued).length;
+    busyKept += out.busyKept;
 
     const values: PilotData["values"] = Object.fromEntries(cands.map((c) => [c.name, {}]));
     const cells = new Map<string, Map<string, number>>();
@@ -172,6 +189,9 @@ export async function runPilot(opts: PilotOptions): Promise<Pilot> {
       unknown,
       tooSmall,
     };
+    if (busyKept > 0) data.busyKept = busyKept;
+    const notes = ad.notes();
+    if (notes.length > 0) data.notes = notes;
     if (rivals.length > 1) data.pairs = pairs;
     if (config.onFailure === "count") {
       data.failed = Object.fromEntries(
@@ -213,6 +233,7 @@ export function advise(pilot: PilotData, config: Config): { ok: boolean; text: s
   ];
   const notes = runNotes(pilot, config.metric);
   if (notes) lines.push(notes);
+  lines.push(...(pilot.notes ?? []));
   if (pilot.failed) {
     const bad = names.filter((n) => (pilot.failed![n]?.failed ?? 0) > 0);
     if (bad.length > 0) {

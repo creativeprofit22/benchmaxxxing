@@ -130,6 +130,7 @@ async function runLoop(
   const err: string[] = [];
   const code = await main(["loop", "loop.json"], {
     cwd: dir,
+    learnDir: join(dir, ".learn"),
     runId: "loop-test",
     agentConnectors: h.registry,
     slotRunner: h.slotRunner,

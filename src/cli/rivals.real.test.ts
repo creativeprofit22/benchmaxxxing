@@ -28,6 +28,8 @@ test("the rivals sample runs end to end: three racers, a reported number, steps 
   const err: string[] = [];
   const code = await main(["run", "bench.json"], {
     cwd: root,
+    learnDir: join(root, ".learn"),
+    codeKey: () => "code-1",
     load: idle,
     sleep: async () => {},
     commit: () => null,

@@ -32,6 +32,7 @@ import {
   stagedNumstat,
   topLevel,
 } from "../run/git.ts";
+import type { LearnedStore } from "../run/learned.ts";
 import { busyBetween, osLoadSource, type LoadSource } from "../run/load.ts";
 import { runsDir, withRun } from "../run/retention.ts";
 import { compare, succeeded } from "./compare.ts";
@@ -74,6 +75,8 @@ export type LoopDeps = {
   slotRunner?: (opts: RunSlotOptions) => Promise<SlotResult>;
   load?: LoadSource;
   sleep?: (ms: number) => Promise<unknown>;
+  // Machine memory shared with bench run and plan; none means starting blind.
+  learned?: LearnedStore;
   now?: () => number;
   loopId?: string;
   out: (text: string) => void;
@@ -294,6 +297,7 @@ export async function executeLoop(
       runSlot: (slot) => ctx.runSlot({ ...slot, slot: `attempt-${n}/${stage}/${slot.slot}` }),
       load: deps.load,
       sleep: deps.sleep,
+      ...(deps.learned ? { learned: deps.learned } : {}),
       ...(config.prune && stage === "tuning" ? { prune: config.prune } : {}),
     });
   };

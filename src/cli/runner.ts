@@ -2,6 +2,7 @@
 // before/after steps, failures handled per onFailure, a per candidate+item tally, and the
 // once-per-run setup, version checks and teardown.
 import { readFileSync } from "node:fs";
+import { median } from "../core/stats.ts";
 import { slotTimeoutMs, type RunSlotOptions, type SlotResult } from "../run/command.ts";
 import type { KeptResult, SlotRun } from "../run/loop.ts";
 import type { Slot } from "../run/schedule.ts";
@@ -44,6 +45,7 @@ const stepText = (s: Step) => [s.command, ...s.args].join(" ");
 
 export type CandidateRunner = {
   // Runs one measured (or A/A) slot of a candidate; skipped once a failure stopped the run.
+  // A run that hits its time limit is tried once more at double the limit before it counts.
   run: (c: Candidate, item: string, prefix: string) => Promise<SlotRun<Run>>;
   // onKept: records pilot times, failures and (when tallied) the per-item tally.
   keep: (name: string, kept: KeptResult<Run>, tallied: boolean) => void;
@@ -57,9 +59,20 @@ export type CandidateRunner = {
   counted: (r: SlotResult) => boolean;
   tally: Tally;
   pilots: Map<string, number[]>;
+  // The candidate's usual run time: this run's median good time, else the remembered one.
+  usualMs: (c: Candidate, item: string) => number | undefined;
 };
 
-export function createRunner(config: Config, runSlot: SlotFn): CandidateRunner {
+export type RunnerOptions = {
+  // Good run times remembered from earlier runs of the same command and item.
+  remembered?: (c: Candidate, item: string) => readonly number[];
+};
+
+export function createRunner(
+  config: Config,
+  runSlot: SlotFn,
+  opts: RunnerOptions = {},
+): CandidateRunner {
   const count = config.onFailure === "count";
   const pilots = new Map<string, number[]>(config.candidates.map((c) => [c.name, []]));
   const tally: Tally = Object.fromEntries(config.candidates.map((c) => [c.name, {}]));
@@ -70,16 +83,28 @@ export function createRunner(config: Config, runSlot: SlotFn): CandidateRunner {
   const run = async (c: Candidate, item: string, prefix: string): Promise<SlotRun<Run>> => {
     // After a confirmed failure the rest of the batch is skipped, not run.
     if (failure) return { result: failure.result };
-    const timeoutMs = slotTimeoutMs({ pilotMs: pilots.get(c.name)!, factor: config.timeoutFactor });
-    const result = await runSlot({
-      cmd: commandFor(c, item),
-      ...(c.cwd !== undefined ? { cwd: c.cwd } : {}),
-      env: { BENCH_ITEM: item },
-      timeoutMs,
-      slot: `${prefix}${String(slotNo++).padStart(4, "0")}`,
-      sampleIntervalMs: config.sampleIntervalMs,
-      reported: true,
+    const first = slotTimeoutMs({
+      pilotMs: pilots.get(c.name)!,
+      rememberedMs: opts.remembered?.(c, item) ?? [],
+      factor: config.timeoutFactor,
     });
+    const slot = `${prefix}${String(slotNo++).padStart(4, "0")}`;
+    const once = (timeoutMs: number, suffix: string) =>
+      runSlot({
+        cmd: commandFor(c, item),
+        ...(c.cwd !== undefined ? { cwd: c.cwd } : {}),
+        env: { BENCH_ITEM: item },
+        timeoutMs,
+        slot: `${slot}${suffix}`,
+        sampleIntervalMs: config.sampleIntervalMs,
+        reported: true,
+      });
+    let timeoutMs = first;
+    let result = await once(timeoutMs, "");
+    if (result.timedOut) {
+      timeoutMs = first * 2;
+      result = await once(timeoutMs, "-retry");
+    }
     // The busy guard reads the candidate's own CPU time only from SlotRun.cpuMs.
     return { result: { ...result, timeoutMs }, cpuMs: result.cpuMs ?? undefined };
   };
@@ -142,6 +167,8 @@ export function createRunner(config: Config, runSlot: SlotFn): CandidateRunner {
     counted,
     tally,
     pilots,
+    usualMs: (c, item) =>
+      median(pilots.get(c.name) ?? []) ?? median(opts.remembered?.(c, item) ?? []),
   };
 }
 

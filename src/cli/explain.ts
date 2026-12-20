@@ -4,7 +4,8 @@ import type { Direction, Metric } from "./config.ts";
 
 export type Category = "win" | "loss" | "even" | "max-reached" | "too-noisy" | "failed";
 // unknown: good runs left out because the metric had no reading;
-// tooSmall: good runs left out because the reading was 0, too small to measure.
+// tooSmall: good runs left out because the reading was 0, too small to measure;
+// busyKept: good runs taken on a busy machine, kept once their re-runs ran out (only when > 0).
 export type RunCounts = {
   used: number;
   max: number;
@@ -12,6 +13,7 @@ export type RunCounts = {
   dropped: number;
   unknown: number;
   tooSmall: number;
+  busyKept?: number;
 };
 
 export type Outcome = {
@@ -128,6 +130,7 @@ export function explainParts(o: Outcome): { own: string[]; shared: string[] } {
   const verdict = VERDICT_CATEGORIES.includes(o.category);
   if (verdict) own.push(`Stopped after ${count(o.runs.used)} of ${runs(o.runs.max)}.`);
   if (o.runs.redone > 0) shared.push(redoneText(o.runs.redone));
+  if ((o.runs.busyKept ?? 0) > 0) shared.push(busyKeptText(o.runs.busyKept!));
   if (verdict && o.runs.dropped > 0) {
     shared.push(`${runs(o.runs.dropped)} skipped because the machine stayed busy.`);
   }
@@ -156,6 +159,8 @@ export function explainAll(outcomes: readonly Outcome[]): string {
 }
 
 const redoneText = (n: number) => `${runs(n)} re-done because the machine was busy.`;
+const busyKeptText = (n: number) =>
+  `${runs(n)} taken on a busy machine ${n === 1 ? "was" : "were"} kept because ${n === 1 ? "its" : "their"} re-runs ran out.`;
 
 function leftOutText(counts: Pick<RunCounts, "unknown" | "tooSmall">, metric: Metric): string[] {
   const parts: string[] = [];
@@ -173,10 +178,11 @@ function leftOutText(counts: Pick<RunCounts, "unknown" | "tooSmall">, metric: Me
 
 // Re-done and left-out runs in the same words bench run uses; "" when there are none.
 export function runNotes(
-  counts: Pick<RunCounts, "redone" | "unknown" | "tooSmall">,
+  counts: Pick<RunCounts, "redone" | "unknown" | "tooSmall" | "busyKept">,
   metric: Metric,
 ): string {
   const parts = counts.redone > 0 ? [redoneText(counts.redone)] : [];
+  if ((counts.busyKept ?? 0) > 0) parts.push(busyKeptText(counts.busyKept!));
   parts.push(...leftOutText(counts, metric));
   return parts.join(" ");
 }

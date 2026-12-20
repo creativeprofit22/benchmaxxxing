@@ -4,31 +4,35 @@ import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, closeSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseReported } from "../core/reported.ts";
-import { median } from "../core/stats.ts";
+import { timeLimitMs } from "../core/timelimit.ts";
 import { runsDir } from "./retention.ts";
 import { DEFAULT_INTERVAL_MS, samplePeakMemory, type CpuScope, type Sampler } from "./sampler.ts";
 
 export const DEFAULT_TIMEOUT_FACTOR = 5;
 export const DEFAULT_FIRST_RUN_CEILING_MS = 600_000;
 
-// Never a fixed number: median pilot time × factor, or the ceiling before any pilot exists.
+// Never a fixed number: learned from this run's good times, else the remembered ones for the same
+// command, else the ceiling before anything is known (see timeLimitMs).
 export function slotTimeoutMs({
   pilotMs,
+  rememberedMs = [],
   factor = DEFAULT_TIMEOUT_FACTOR,
   firstRunCeilingMs = DEFAULT_FIRST_RUN_CEILING_MS,
+  floorMs,
 }: {
   pilotMs: readonly number[];
+  rememberedMs?: readonly number[];
   factor?: number;
   firstRunCeilingMs?: number;
+  floorMs?: number;
 }): number {
-  if (!Number.isFinite(factor) || factor <= 0) {
-    throw new RangeError(`timeout factor must be a positive number, got ${factor}`);
-  }
-  if (!Number.isFinite(firstRunCeilingMs) || firstRunCeilingMs <= 0) {
-    throw new RangeError(`firstRunCeilingMs must be a positive number, got ${firstRunCeilingMs}`);
-  }
-  const m = median(pilotMs);
-  return m === undefined ? firstRunCeilingMs : m * factor;
+  return timeLimitMs({
+    goodMs: pilotMs,
+    rememberedMs,
+    factor,
+    ceilingMs: firstRunCeilingMs,
+    ...(floorMs !== undefined ? { floorMs } : {}),
+  });
 }
 
 export type SlotResult = {

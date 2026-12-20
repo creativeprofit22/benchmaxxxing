@@ -37,6 +37,8 @@ test("bench run on two real bun -e candidates says the no-op wins and records it
   const out: string[] = [];
   const code = await main(["run", "bench.json"], {
     cwd: root,
+    learnDir: join(root, ".learn"),
+    codeKey: () => "code-1",
     load: idle,
     sleep: async () => {},
     out: (t) => out.push(t),

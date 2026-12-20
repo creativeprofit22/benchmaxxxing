@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { explain, percent, type Outcome } from "./explain.ts";
+import { explain, percent, runNotes, type Outcome } from "./explain.ts";
 
 const base: Outcome = {
   category: "win",
@@ -203,4 +203,20 @@ test("a failure shared by every comparison is said once", async () => {
   expect(explainAll([f, { ...f, baseline: "C" }])).toBe(
     "No answer: B exited with code 1. Its error output is in e.txt.",
   );
+});
+
+test("runs kept from a busy machine are counted in the notes", () => {
+  const o: Outcome = {
+    ...base,
+    category: "win",
+    interval: { lower: 0.1, upper: 0.2 },
+    runs: { ...base.runs, busyKept: 1 },
+  };
+  expect(explain(o)).toContain(
+    "1 run taken on a busy machine was kept because its re-runs ran out.",
+  );
+  expect(runNotes({ redone: 2, unknown: 0, tooSmall: 0, busyKept: 3 }, "wallMs")).toBe(
+    "2 runs re-done because the machine was busy. 3 runs taken on a busy machine were kept because their re-runs ran out.",
+  );
+  expect(explain({ ...o, runs: base.runs })).not.toContain("busy machine");
 });

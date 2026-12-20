@@ -115,7 +115,7 @@ const idle: LoadSource = { snapshot: () => ({ busyMs: 0, totalMs: 0 }) };
 function busyLoad(): LoadSource {
   let busyMs = 0;
   let totalMs = 0;
-  return { snapshot: () => ({ busyMs: (busyMs += 900), totalMs: (totalMs += 1000) }) };
+  return { snapshot: () => ({ busyMs: (busyMs += 1000), totalMs: (totalMs += 1000) }) };
 }
 
 function fakeRunner() {
@@ -166,10 +166,33 @@ test("the pilot measures each candidate the asked number of times after the A/A 
   expect(explainPilot(out, config()).ok).toBe(true);
 });
 
-test("a busy machine makes the A/A check fail and the plan says so", async () => {
+test("a machine that stays busy keeps successful runs once their re-runs ran out, and says so", async () => {
   const { runSlot } = fakeRunner();
   const out = await runPilot({
     config: config(),
+    seed: 1,
+    runs: 6,
+    runSlot,
+    load: busyLoad(),
+    sleep: noSleep,
+  });
+  expect(out.kind).toBe("ok");
+  if (out.kind !== "ok") return;
+  expect(out.busyKept).toBeGreaterThan(0);
+  expect(explainPilot(out, config()).text).toMatch(
+    /\d+ runs taken on a busy machine were kept because their re-runs ran out\./,
+  );
+});
+
+test("a busy machine where the runs also fail makes the A/A check fail and the plan says so", async () => {
+  const { runSlot } = fakeRunner();
+  const out = await runPilot({
+    config: config({
+      candidates: [
+        { name: "A", command: "bun", args: ["boom"] },
+        { name: "B", command: "bun", args: ["fast"] },
+      ],
+    }),
     seed: 1,
     runs: 6,
     runSlot,
@@ -216,6 +239,7 @@ test("bench plan never touches the config or the history", async () => {
   const out: string[] = [];
   const code = await main(["plan", "bench.json", "--runs", "4", "--seed", "3"], {
     cwd: root,
+    learnDir: join(root, ".learn"),
     runId: "plan-1",
     now: () => 0,
     slotRunner: async (opts: RunSlotOptions) => {
@@ -326,6 +350,7 @@ test("a failing teardown is a warning in bench plan's output and keeps the exit 
     const out: string[] = [];
     const code = await main(["plan", "bench.json", "--runs", "4", "--seed", "3"], {
       cwd: root,
+      learnDir: join(root, ".learn"),
       runId: "plan-1",
       now: () => 0,
       slotRunner: async (opts: RunSlotOptions) => {

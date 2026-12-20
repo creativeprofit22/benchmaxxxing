@@ -73,6 +73,8 @@ function setup(config: unknown) {
   const err: string[] = [];
   const deps: MainDeps = {
     cwd: root,
+    learnDir: join(root, ".learn"),
+    codeKey: () => "code-1",
     runId: "run-1",
     now: () => 0,
     commit: () => "c0ffee",
@@ -566,4 +568,71 @@ test("three candidates in count mode: tables with runs that worked, comparisons 
   expect(line.data.comparisons.map((c: { rival: string }) => c.rival)).toEqual(["A", "M"]);
   expect(line.data.tally.B.one.failed).toBeGreaterThan(0);
   expect(line.data.tally.A.one.failed).toBe(0);
+});
+
+test("a stopped bench run picks up where it stopped; changed code starts fresh", async () => {
+  const { root, out, err, deps } = setup(goodConfig);
+  const dir = join(root, ".gg", "bench", "resume");
+  const stored = () => (existsSync(dir) ? readdirSync(dir) : []);
+  // The power goes after the 16 noise-check runs and 14 measured runs.
+  const stopAfter = (limit: number) => {
+    let calls = 0;
+    return (opts: RunSlotOptions) => {
+      if (++calls > limit) throw new Error("power cut");
+      return fakeSlot(opts);
+    };
+  };
+  const counting = (slots: string[]) => (opts: RunSlotOptions) => {
+    slots.push(String(opts.slot));
+    return fakeSlot(opts);
+  };
+
+  expect(await main(["run", "bench.json"], { ...deps, slotRunner: stopAfter(30) })).toBe(1);
+  expect(stored()).toHaveLength(1);
+  const seed = err.at(-2)!.match(/seed (\d+)$/)![1];
+
+  // Different code: nothing is reused, the noise check runs again, and the note says why.
+  const fresh: string[] = [];
+  out.length = 0;
+  const changed = { ...deps, runId: "run-2", codeKey: () => "code-2", slotRunner: counting(fresh) };
+  expect(await main(["run", "bench.json", "--seed", seed!], changed)).toBe(0);
+  expect(fresh.filter((s) => s.startsWith("aa-"))).toHaveLength(16);
+  expect(out[0]).toContain("The code changed since a stopped run, so this run started fresh.");
+  // A run with its answer leaves nothing to resume.
+  expect(stored()).toEqual([]);
+
+  expect(
+    await main(["run", "bench.json"], { ...deps, runId: "run-3", slotRunner: stopAfter(30) }),
+  ).toBe(1);
+  const lines = readFileSync(join(dir, stored()[0]!), "utf8").trim().split("\n");
+  // A header, the passed noise check, then one line per kept measured run.
+  expect(lines.map((l) => JSON.parse(l).type ?? JSON.parse(l).kind)).toEqual([
+    "bench-resume",
+    "aa",
+    ...Array(14).fill("run"),
+  ]);
+  const again: string[] = [];
+  out.length = 0;
+  err.length = 0;
+  // No --seed: the stopped run's seed is used, the noise check and the 14 kept runs are not run again.
+  expect(
+    await main(["run", "bench.json"], { ...deps, runId: "run-4", slotRunner: counting(again) }),
+  ).toBe(0);
+  expect(err[0]).toMatch(/seed (\d+)$/);
+  const runs = history(root);
+  expect(runs.at(-1).data.seed).toBe(Number(err[0]!.match(/seed (\d+)$/)![1]));
+  expect(again.some((s) => s.startsWith("aa-"))).toBe(false);
+  expect(out[0]).toContain(
+    "Picked up a stopped run of the same code: 14 stored runs reused and the noise check not run again.",
+  );
+  expect(stored()).toEqual([]);
+});
+
+test("outside git a stopped run can't be resumed, and the notes say so", async () => {
+  const { root, out, deps } = setup(goodConfig);
+  expect(await main(["run", "bench.json", "--seed", "42"], { ...deps, codeKey: () => null })).toBe(
+    0,
+  );
+  expect(out[0]).toContain("Not in a git repository, so a stopped run will start over next time.");
+  expect(existsSync(join(root, ".gg", "bench", "resume"))).toBe(false);
 });

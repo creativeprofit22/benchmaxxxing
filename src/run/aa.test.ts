@@ -74,6 +74,7 @@ test("no successful runs is also too noisy", async () => {
     reason: "A/A run produced no interval",
     disturbed: 0,
     dropped: 0,
+    busyKept: 0,
     unknown: 0,
     tooSmall: 0,
   });
@@ -95,6 +96,7 @@ test("on a pass, compare receives the measured noise", async () => {
     noise: got[0]!,
     disturbed: 0,
     dropped: 0,
+    busyKept: 0,
     unknown: 0,
     tooSmall: 0,
     result: "within-noise",
@@ -126,6 +128,7 @@ test("an always-busy machine reports how many runs were dropped", async () => {
       "machine too noisy: 36 run(s) dropped because the machine stayed busy. Close heavy programs and try again.",
     disturbed: 72,
     dropped: 36,
+    busyKept: 0,
     unknown: 0,
     tooSmall: 0,
   });
