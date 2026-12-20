@@ -107,16 +107,28 @@ test("the store reads once, collects, and flushes only what is new", () => {
   one.calm(key, 750);
   one.flush();
   one.flush();
-  const two = learnedStore(dir);
-  expect(two.memory).toEqual({
+  const learned = {
     idle: [20],
     commands: { [key]: { times: [1500], quietRuns: 1, busyDuring: 1, calmMs: [750] } },
-  });
-  // Without a folder nothing is read or written.
+  };
+  // The flushing store sees its own batch once, and a new store reads the same from disk.
+  expect(one.memory).toEqual(learned);
+  const two = learnedStore(dir);
+  expect(two.memory).toEqual(learned);
+  two.time(key, 1600);
+  two.flush();
+  expect(two.memory.commands[key]?.times).toEqual([1500, 1600]);
+  expect(readLearned(dir).commands[key]?.times).toEqual([1500, 1600]);
+});
+
+test("a store without a folder keeps what it flushed in memory and writes nothing", () => {
   const blind = learnedStore(undefined);
+  const seen = blind.memory;
   blind.time(key, 1);
+  expect(blind.memory.commands[key]).toBeUndefined();
   blind.flush();
-  expect(blind.memory).toEqual({ idle: [], commands: {} });
+  expect(blind.memory).toBe(seen);
+  expect(blind.memory.commands[key]?.times).toEqual([1]);
 });
 
 test("idle is the busy share over the measured stretch", async () => {

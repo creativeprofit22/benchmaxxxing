@@ -130,7 +130,7 @@ export async function measureIdle(
 }
 
 export type LearnedStore = {
-  // What was on disk when the run started.
+  // What was on disk when the run started plus what this process has flushed since.
   memory: LearnedData;
   idle: (busyPercent: number) => void;
   time: (key: string, ms: number) => void;
@@ -140,7 +140,7 @@ export type LearnedStore = {
   flush: () => void;
 };
 
-// dir undefined: nothing is read or written (tests, or no memory wanted).
+// dir undefined: nothing is read or written, memory lives only in this process.
 export function learnedStore(dir: string | undefined): LearnedStore {
   const memory = dir === undefined ? emptyLearned() : readLearned(dir);
   let pending = emptyLearned();
@@ -165,6 +165,8 @@ export function learnedStore(dir: string | undefined): LearnedStore {
       const add = pending;
       if (add.idle.length === 0 && Object.keys(add.commands).length === 0) return;
       pending = emptyLearned();
+      // In place, so adaptive() calls later in the same process (bench loop) see it.
+      Object.assign(memory, mergeLearned(memory, add));
       if (dir !== undefined) writeLearned(dir, add);
     },
   };
