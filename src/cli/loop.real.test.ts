@@ -124,8 +124,9 @@ async function runLoop(
   dir: string,
   h: ReturnType<typeof harness>,
   answer = "y",
-): Promise<{ code: number; asked: number; out: string[]; err: string[] }> {
+): Promise<{ code: number; asked: number; out: string[]; err: string[]; errAtQuestion: string[] }> {
   let asked = 0;
+  let errAtQuestion: string[] = [];
   const out: string[] = [];
   const err: string[] = [];
   const code = await main(["loop", "loop.json"], {
@@ -138,12 +139,13 @@ async function runLoop(
     sleep: async () => {},
     confirm: async () => {
       asked++;
+      errAtQuestion = [...err];
       return answer;
     },
     out: (t) => out.push(t),
     err: (t) => err.push(t),
   });
-  return { code, asked, out, err };
+  return { code, asked, out, err, errAtQuestion };
 }
 
 type Line = { kind: string; data: Record<string, any> };
@@ -272,6 +274,21 @@ test("answering anything but yes creates nothing and exits 1", async () => {
   expect(git(repo, ["branch", "--list", "bench-loop*"]).trim()).toBe("");
   expect(revParse(repo)).toBe(start);
   expect(h.prompts).toHaveLength(0);
+});
+
+test("the bench config's override notes are printed once, after the summary and before the question", async () => {
+  const { dir } = project();
+  const file = join(dir, "bench.json");
+  const bench = JSON.parse(readFileSync(file, "utf8"));
+  writeFileSync(file, JSON.stringify({ ...bench, busyCheck: "before", timeoutFactor: 5 }));
+  const r = await runLoop(dir, harness({}), "n");
+  expect(r.code).toBe(1);
+  expect(r.asked).toBe(1);
+  expect(r.errAtQuestion).toHaveLength(3);
+  expect(r.errAtQuestion[0]).toContain("target repo:");
+  expect(r.errAtQuestion[1]).toStartWith('bench: note: busyCheck "before" in the config');
+  expect(r.errAtQuestion[2]).toStartWith("bench: note: timeoutFactor 5 in the config");
+  expect(r.err.filter((l) => l.startsWith("bench: note:"))).toHaveLength(2);
 });
 
 test("an agent that cannot start stops the loop with exit 1 and cleans up", async () => {

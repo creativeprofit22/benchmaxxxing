@@ -18,6 +18,8 @@ export type LoopConfig = {
   // Absolute path of the bench config, and that config.
   bench: string;
   benchConfig: Config;
+  // One plain note per automatic behaviour the bench config file overrides.
+  benchOverrides: string[];
   tuning: string[];
   heldOut: string[];
   agent: { connector: string; model: ModelTier; maxTurns?: number; timeoutMinutes: number };
@@ -152,6 +154,7 @@ export function parseLoopConfig(
 
   let bench = "";
   let benchConfig: Config | undefined;
+  let benchOverrides: string[] = [];
   if (!isText(raw.bench)) {
     bad("bench", "a bench run config path, relative to the loop config", raw.bench);
   } else {
@@ -162,6 +165,7 @@ export function parseLoopConfig(
       errors.push(`bench: "${raw.bench}" is an agent config; the loop needs a command config`);
     } else {
       benchConfig = loaded.config;
+      benchOverrides = loaded.overrides;
       // The loop runs the bench config's first command on both sides with its own setup and
       // keeps going on any failure, so these bench run features have no place here.
       const refused: string[] = [];
@@ -278,6 +282,7 @@ export function parseLoopConfig(
     test,
     bench,
     benchConfig,
+    benchOverrides,
     tuning,
     heldOut,
     agent,

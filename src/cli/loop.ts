@@ -223,6 +223,7 @@ export async function executeLoop(
   }
   const seed = config.seed ?? Math.floor(Math.random() * 2 ** 31);
   err(summaryText(config, startSha, seed, label));
+  for (const note of config.benchOverrides) err(`bench: note: ${note}`);
   const answer = await (deps.confirm ?? readAnswer)("Start the loop? (y/N) ");
   if (!/^\s*y(es)?\s*$/i.test(answer)) {
     err("bench: loop not started; nothing was created.");

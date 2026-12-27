@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { AgentConnector } from "../connect/agent.ts";
@@ -84,6 +84,7 @@ test("a valid loop config resolves paths, splits the items and fills in defaults
     rerunFailedCommand: ["bun", "test", "--failed-only"],
     setup: ["bun", "install"],
     bench: resolve(dir, "bench.json"),
+    benchOverrides: [],
     tuning: ["a", "b"],
     heldOut: ["c"],
     agent: { connector: "fake", model: "fake", maxTurns: 20, timeoutMinutes: 30 },
@@ -94,6 +95,29 @@ test("a valid loop config resolves paths, splits the items and fills in defaults
   });
   expect(benchConfig.items).toEqual(["a", "b", "c"]);
 });
+
+test.each([
+  ["neither key", {}, []],
+  [
+    "both keys",
+    { busyCheck: "before", timeoutFactor: 8 },
+    ['busyCheck "before"', "timeoutFactor 8"],
+  ],
+  ["timeoutFactor at its default", { timeoutFactor: 5 }, ["timeoutFactor 5"]],
+] as [string, Record<string, unknown>, string[]][])(
+  "the bench config's override notes are kept: %s",
+  (_, keys, starts) => {
+    const dir = project();
+    const file = join(dir, "bench.json");
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), ...keys }));
+    const r = parse({}, dir);
+    if (!r.ok) throw new Error(r.errors.join("\n"));
+    expect(r.config.benchOverrides).toHaveLength(starts.length);
+    starts.forEach((s, i) =>
+      expect(r.config.benchOverrides[i]).toStartWith(`${s} in the config overrides`),
+    );
+  },
+);
 
 test("unknown fields are errors, at the top and inside", () => {
   expect(errorsOf({ extra: 1, agent: { ...valid.agent, colour: "red" } })).toEqual([
