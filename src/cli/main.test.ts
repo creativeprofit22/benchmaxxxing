@@ -673,3 +673,27 @@ test("a stopped bench run starts fresh when only busyCheck changed", async () =>
   );
   expect(out[0]).not.toContain("Picked up a stopped run");
 });
+
+const BUSY_NOTE =
+  'bench: note: busyCheck "before" in the config overrides the automatic choice of when to check for a busy machine; delete it to return to automatic. "before" is still right for commands that launch apps with helper processes outside their own process tree.';
+const timeoutNote = (factor: number) =>
+  `bench: note: timeoutFactor ${factor} in the config overrides the automatic factor for time limits; delete it to return to automatic.`;
+
+test.each([
+  ["neither key", {}, []],
+  ["busyCheck", { busyCheck: "before" }, [BUSY_NOTE]],
+  ["timeoutFactor", { timeoutFactor: 3 }, [timeoutNote(3)]],
+  ["timeoutFactor at its default", { timeoutFactor: 5 }, [timeoutNote(5)]],
+  ["both keys", { busyCheck: "before", timeoutFactor: 3 }, [BUSY_NOTE, timeoutNote(3)]],
+])("run and plan print one override note per key set in the file: %s", async (_, keys, notes) => {
+  for (const command of ["run", "plan"]) {
+    const { root, err, deps } = setup({ ...goodConfig, ...keys });
+    expect(await main([command, "bench.json", "--seed", "42"], deps)).toBe(0);
+    expect(err.filter((l) => l.startsWith("bench: note:"))).toEqual(notes);
+    if (command === "run") {
+      const { text } = history(root)[0].data.verdict;
+      expect(text).toStartWith("B is ");
+      expect(text).not.toMatch(/busyCheck|timeoutFactor/);
+    }
+  }
+});

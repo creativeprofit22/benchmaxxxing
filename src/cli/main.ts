@@ -334,6 +334,7 @@ export async function main(argv: readonly string[], deps: MainDeps = {}): Promis
     }
   }
   const config = loaded.config;
+  for (const note of loaded.overrides) err(`bench: note: ${note}`);
   const randomSeed = () => Math.floor(Math.random() * 2 ** 31);
   const givenSeed = seedText !== undefined ? Number(seedText) : config.seed;
   const yours = config.candidates[config.candidates.length - 1]!;

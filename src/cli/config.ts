@@ -339,7 +339,7 @@ export function loadConfig(path: string): ConfigResult {
 }
 
 export type BenchConfigResult =
-  | { ok: true; kind: "command"; config: Config }
+  | { ok: true; kind: "command"; config: Config; overrides: string[] }
   | { ok: true; kind: "agent"; config: AgentConfig }
   | { ok: false; errors: string[] };
 
@@ -368,7 +368,24 @@ export function loadBenchConfig(
     return r.ok ? { ok: true, kind: "agent", config: r.config } : r;
   }
   const r = parseConfig(raw);
-  return r.ok ? { ok: true, kind: "command", config: r.config } : r;
+  return r.ok ? { ok: true, kind: "command", config: r.config, overrides: overrideNotes(raw) } : r;
+}
+
+// Reads the raw file: the parsed config has timeoutFactor filled in even when nobody set it.
+export function overrideNotes(raw: unknown): string[] {
+  if (!isObject(raw)) return [];
+  const notes: string[] = [];
+  if (raw.busyCheck !== undefined) {
+    notes.push(
+      `busyCheck ${show(raw.busyCheck)} in the config overrides the automatic choice of when to check for a busy machine; delete it to return to automatic. "before" is still right for commands that launch apps with helper processes outside their own process tree.`,
+    );
+  }
+  if (raw.timeoutFactor !== undefined) {
+    notes.push(
+      `timeoutFactor ${show(raw.timeoutFactor)} in the config overrides the automatic factor for time limits; delete it to return to automatic.`,
+    );
+  }
+  return notes;
 }
 
 export function benchConfigHash(
